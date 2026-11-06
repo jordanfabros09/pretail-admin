@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    font-size: 13px;
+  }
+  /* Visible keyboard focus everywhere */
+  :focus-visible { outline: 2px solid #2463eb; outline-offset: 2px; }
+}
+
+@layer components {
+  .field-label { @apply mb-1.5 block text-[12px] text-ink-2; }
+  .field-input {
+    @apply h-10 w-full rounded-lg border border-line bg-white px-3 text-[13px] text-ink
+           placeholder:text-ink-faint transition-colors
+           focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20
+           disabled:bg-surface disabled:text-ink-faint;
+  }
+  .field-input.has-error { @apply border-danger focus:border-danger focus:ring-danger/20; }
+  .th { @apply px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wide text-ink-muted; }
+  .td { @apply px-4 py-3 text-[11px] text-ink-2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Print only one part of the page (see lib/print.js) */
+@media print {
+  .no-print { display: none !important; }
+  body.print-receipt *, body.print-report * { visibility: hidden; }
+  body.print-receipt #receipt, body.print-receipt #receipt *,
+  body.print-report #report-print, body.print-report #report-print * { visibility: visible; }
+  body.print-receipt #receipt, body.print-report #report-print { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; }
+  body.print-receipt #receipt { border: 0 !important; }
+  body.print-report #report-print { background: #fff; padding: 12px; }
+}
