@@ -3,7 +3,7 @@ import PageHeader from '../components/ui/PageHeader'
 import Card, { CardHeader } from '../components/ui/Card'
 import Button from '../components/ui/Button'
 import StatCard from '../components/ui/StatCard'
-import { Spinner, ErrorState } from '../components/ui/States'
+import { Spinner, ErrorState, EmptyState } from '../components/ui/States'
 import useQuery from '../hooks/useQuery'
 import { org1Api } from '../lib/org1Api'
 import { money, moneyCompact, num } from '../lib/format'
@@ -44,7 +44,10 @@ export default function Reports() {
       <PageHeader crumb="Analytics / Reports" title="Organization 1 reports"
         description="Operational totals from P Retail Co. - Electronics reporting tables. Figures are all-time totals from the available fact tables."
         actions={<><Button icon={RefreshCw} onClick={report.reload}>Refresh</Button><Button variant="primary" icon={Download} onClick={exportCsv} disabled={!data}>Export CSV</Button></>} />
-      <Panel query={report}>{(r) => <>
+      <Panel query={report}>{(r) => {
+        const hasSourceData = Number(r.products_count || 0) > 0 || Number(r.sales?.transactions || 0) > 0 || Number(r.inventory?.units || 0) > 0 || Number(r.purchases?.amount || 0) > 0
+        if (!hasSourceData) return <EmptyState icon={Boxes} title="No Organization 1 report data yet" message="Reports will populate automatically when products, inventory, sales, or purchase records are added to Organization 1." />
+        return <>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard icon={BadgeDollarSign} tone="green" label="Sales revenue" value={moneyCompact(r.sales.amount)} />
           <StatCard icon={TrendingUp} tone="violet" label="Gross profit" value={moneyCompact(r.sales.profit)} />
@@ -73,7 +76,8 @@ export default function Reports() {
             {[['Sales revenue', money(r.sales.amount)], ['Cost amount', money(r.sales.cost)], ['Gross profit', money(r.sales.profit)], ['Quantity sold', num(r.sales.units)]].map(([label, value]) => <div key={label}><p className="text-[11px] text-ink-muted">{label}</p><p className="mt-1 text-[17px] font-semibold text-ink">{value}</p></div>)}
           </div>
         </Card>
-      </>}</Panel>
+      </>
+      }}</Panel>
     </>
   )
 }

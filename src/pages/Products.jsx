@@ -26,15 +26,7 @@ export default function Products() {
   const [viewProduct, setViewProduct] = useState(null);
   const q = useDebounce(cleanSearch(search));
 
-  const orgs = useQuery(
-    async () => [
-      {
-        id: "11111111-1111-4111-8111-111111111111",
-        name: "P Retail Co. - Electronics",
-      },
-    ],
-    [],
-  );
+  const orgs = useQuery(() => org1Api("organizations"), []);
   const cats = useQuery(async () => org1Api("categories"), []);
   const categoryNames = [
     ...new Set(
@@ -156,7 +148,7 @@ export default function Products() {
             onChange: change(setOrg),
             options: [
               ["all", "All organizations"],
-              ...(orgs.data ?? []).map((o) => [o.id, o.name]),
+              ...((orgs.data?.data ?? [])).map((o) => [o.id, o.name]),
             ],
           },
           {

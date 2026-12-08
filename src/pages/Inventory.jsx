@@ -35,7 +35,7 @@ export default function Inventory() {
   const [page, setPage] = useState(1)
   const q = useDebounce(cleanSearch(search))
 
-  const orgs = useQuery(async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'P Retail Co. - Electronics' }], [])
+  const orgs = useQuery(() => org1Api('organizations'), [])
   const kpi = useQuery(async () => {
     const s = await org1Api('summary')
     const units = s.inventory.units
@@ -79,7 +79,7 @@ export default function Inventory() {
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search by name, SKU or ID…" hasFilters={hasFilters}
         onClear={() => { setSearch(''); setOrg('all'); setStock('all'); setPage(1) }}
         selects={[
-          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...(orgs.data ?? []).map((o) => [o.id, o.name])] },
+          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...((orgs.data?.data ?? [])).map((o) => [o.id, o.name])] },
           { label: 'Stock status', value: stock, onChange: change(setStock), options: [['all', 'All stock statuses'], ['in_stock', 'In stock'], ['low_stock', 'Low stock'], ['out_of_stock', 'Out of stock']] },
         ]} />
 

@@ -31,9 +31,9 @@ Copy `.env.example` to `.env` and fill in the four server variables and the two 
 
 ## API
 
-The endpoint is `GET /api/org1/:resource`. It accepts a Super Admin bearer token and supports read-only resources: `organizations`, `categories`, `products`, `inventory`, `transactions`, `customers`, `suppliers`, and `reports`.
+The endpoint is `GET /api/org1/:resource`. It accepts a Super Admin bearer token and supports read-only resources: `organizations`, `categories`, `products`, `inventory`, `transactions`, `customers`, `suppliers`, `staff`, and `reports`. Dashboard resources also include `overview`, `transaction-kpis`, `customer-kpis`, and `dashboard-transactions`.
 
-List endpoints accept `page`, `limit`, and applicable filters such as `search`, `status`, `lifecycle`, `stock`, `from`, and `to`. All database queries are constrained to the fixed Organization 1 ID.
+List endpoints accept `page`, `limit`, and applicable filters such as `search`, `status`, `role`, `lifecycle`, `stock`, `from`, and `to`. The staff endpoint is read-only and returns a normalized staff directory; account provisioning and Super Admin roles remain in the Super Admin identity system. All database queries are constrained to the fixed Organization 1 ID.
 
 ## Security notes
 
