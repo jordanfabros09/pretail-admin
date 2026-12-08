@@ -17,9 +17,7 @@ import { useToast } from '../components/ui/Toast'
 import { useAuth } from '../context/AuthContext'
 import useQuery from '../hooks/useQuery'
 import { supabase } from '../lib/supabaseClient'
-import { unwrap } from '../lib/db'
 import { isValidRange, presetRange, formatRange, previousRange, localISO } from '../lib/dates'
-import { useSettings } from '../context/SettingsContext'
 import { bucketHours, greeting, withShares } from '../lib/dashboardData'
 import { isNegativeChange, money, moneyCompact, num, pctChange, timeAgo } from '../lib/format'
 import { ORG_COLORS } from '../lib/theme'
@@ -52,7 +50,6 @@ function Panel({ loading, error, onRetry, children, className = '' }) {
 export default function Dashboard() {
   const toast = useToast()
   const { profile } = useAuth()
-  const { settings } = useSettings()
   const [range, setRange] = useState(() => presetRange('month'))
   const [org, setOrg] = useState('all')
   const ok = isValidRange(range)
@@ -62,7 +59,7 @@ export default function Dashboard() {
   const dep = [range.from, range.to]
   const isOrg1Scope = org === 'all' || org === ORG1_ID
 
-  const orgs = useQuery(async () => unwrap(await supabase.from('organizations').select('id,name,is_active').order('name')), [])
+  const orgs = useQuery(() => org1Api('organizations'), [])
   const overview = useQuery(async () => org1Api('overview'), [])
   const period = useQuery(async () => ok ? org1Api('transaction-kpis', { from: range.from, to: range.to }) : null, dep)
   const previousPeriod = useQuery(async () => ok ? org1Api('transaction-kpis', { from: prior.from, to: prior.to }) : null, [prior.from, prior.to])
@@ -72,11 +69,8 @@ export default function Dashboard() {
 
   const organizationName = overview.data?.organizationName || 'P Retail Co. - Electronics'
   const organizationOptions = useMemo(() => {
-    const list = orgs.data ?? []
-    if (list.some((item) => item.id === ORG1_ID)) {
-      return list.map((item) => item.id === ORG1_ID ? { ...item, name: organizationName } : item)
-    }
-    return [{ id: ORG1_ID, name: organizationName, is_active: true }, ...list]
+    const list = Array.isArray(orgs.data?.data) ? orgs.data.data : []
+    return list.map((item) => item.id === ORG1_ID ? { ...item, name: item.name || organizationName } : item)
   }, [orgs.data, organizationName])
   const orgName = useMemo(() => Object.fromEntries(organizationOptions.map((item) => [item.id, item.name])), [organizationOptions])
   const scopeName = org === 'all' ? 'P Retail Company' : orgName[org] ?? 'this organization'
@@ -146,7 +140,7 @@ export default function Dashboard() {
     const kv = [
       ['Scope', org === 'all' ? 'Organization 1 live data' : scopeName],
       ['Period', formatRange(range)],
-      ['Organizations', orgs.data?.length ?? 0],
+      ['Organizations', organizationOptions.length],
       ['Products', orgData.productsCount],
       ['Staff', orgData.staffCount],
       ['Customers', orgData.customersCount],
@@ -194,7 +188,7 @@ export default function Dashboard() {
       {showOrgNotice && <div role="status" className="mb-3 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-[12px] text-ink-2">This organization is listed in the Super Admin directory, but its database is not connected to the dashboard yet. Organization 1 is the currently connected live data source.</div>}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard icon={Building2} label="Organizations" loading={orgs.loading} value={num(orgs.data?.length)} badge={orgs.data ? `${orgs.data.filter((item) => item.is_active).length} active` : undefined} />
+        <StatCard icon={Building2} label="Connected organizations" loading={orgs.loading} value={num(organizationOptions.length)} badge={orgs.data ? 'Organization 1 source' : undefined} />
         <StatCard icon={Package} tone="violet" label="Products" loading={overview.loading} value={isOrg1Scope ? num(orgData?.productsCount) : '—'} />
         <StatCard icon={Users} tone="green" label="Staff" loading={overview.loading} value={isOrg1Scope ? num(orgData?.staffCount) : '—'} />
         <StatCard icon={ContactRound} label="Customers" loading={overview.loading} value={isOrg1Scope ? num(orgData?.customersCount) : '—'} />

@@ -43,7 +43,7 @@ export default function Customers() {
   const [selected, setSelected] = useState(null)
   const q = useDebounce(cleanSearch(search))
 
-  const orgs = useQuery(async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'P Retail Co. - Electronics' }], [])
+  const orgs = useQuery(() => org1Api('organizations'), [])
   const kpi = useQuery(() => org1Api('customer-kpis'), [])
   const list = useQuery(() => org1Api('customers', { page, limit: PAGE, search: q, status, range, sort }), [q, status, range, sort, page])
 
@@ -92,7 +92,7 @@ export default function Customers() {
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search by name, email, phone or ID…" hasFilters={hasFilters}
         onClear={() => { setSearch(''); setOrg('all'); setStatus('all'); setRange('any'); setSort('recent'); setPage(1) }}
         selects={[
-          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...(orgs.data ?? []).map((o) => [o.id, o.name])] },
+          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...((orgs.data?.data ?? [])).map((o) => [o.id, o.name])] },
           { label: 'Status', value: status, onChange: change(setStatus), options: [['all', 'All statuses'], ['active', 'Active'], ['vip', 'VIP'], ['inactive', 'Inactive']] },
           { label: 'Last purchase', value: range, onChange: change(setRange), options: RANGES },
         ]}

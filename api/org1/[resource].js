@@ -594,6 +594,100 @@ async function reports(db) {
   };
 }
 
+async function organizations(db) {
+  const list = await rows(
+    db
+      .from("organizations")
+      .select("id,org_name,currency_code")
+      .eq("id", ORG1_ID)
+      .limit(1),
+  );
+
+  return {
+    count: list.length,
+    data: list.map((org) => ({
+      id: org.id,
+      name: org.org_name || "P Retail Co. - Electronics",
+      org_name: org.org_name || "P Retail Co. - Electronics",
+      currency_code: org.currency_code || "PHP",
+      connected: true,
+    })),
+  };
+}
+
+async function staff(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(100, Math.max(1, Number(query.limit || 10)));
+  const raw = await allRows(() =>
+    db.from("staff").select("*").eq("organization_id", ORG1_ID),
+  );
+
+  let list = raw.map((person) => {
+    const firstLast = [person.first_name, person.last_name]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    const fullName = String(person.full_name || firstLast || person.name || "").trim();
+    const status = String(
+      person.status || (person.is_active === false ? "inactive" : "active"),
+    ).toLowerCase();
+    const isActive =
+      typeof person.is_active === "boolean"
+        ? person.is_active
+        : status === "active";
+
+    return {
+      id: person.id,
+      staff_code: person.staff_code || person.employee_code || "",
+      full_name: fullName || "Unnamed staff member",
+      email: person.email || "",
+      phone: person.phone || "",
+      role: person.role || "staff",
+      status,
+      is_active: isActive,
+      last_login_at: person.last_login_at || null,
+      created_at: person.created_at || null,
+      organization_id: ORG1_ID,
+      organization_name: "P Retail Co. - Electronics",
+    };
+  });
+
+  const summary = {
+    total: list.length,
+    active: list.filter((person) => person.is_active).length,
+    inactive: list.filter((person) => !person.is_active).length,
+    managers: list.filter((person) => /manager/i.test(person.role)).length,
+    staff: list.filter((person) => !/manager/i.test(person.role)).length,
+    roles: [...new Set(list.map((person) => person.role).filter(Boolean))].sort(),
+  };
+
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) {
+    list = list.filter((person) =>
+      `${person.staff_code} ${person.full_name} ${person.email} ${person.phone}`
+        .toLowerCase()
+        .includes(search),
+    );
+  }
+
+  if (query.role && query.role !== "all") {
+    list = list.filter((person) => person.role === query.role);
+  }
+  if (query.status && query.status !== "all") {
+    list = list.filter((person) =>
+      query.status === "active" ? person.is_active : !person.is_active,
+    );
+  }
+
+  list.sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+  return {
+    count: list.length,
+    summary,
+    data: list.slice((page - 1) * limit, page * limit),
+  };
+}
+
 async function dashboardTransactions(db, query) {
   const buildQuery = () => {
     let q = db
@@ -770,7 +864,10 @@ export default async function handler(req, res) {
         result = await reports(org1, q);
         break;
       case "organizations":
-        result = [{ id: ORG1_ID, name: "P Retail Co. - Electronics" }];
+        result = await organizations(org1);
+        break;
+      case "staff":
+        result = await staff(org1, q);
         break;
       case "categories":
         result = await rows(
