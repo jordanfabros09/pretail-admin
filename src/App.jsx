@@ -12,6 +12,7 @@ const Organizations = lazy(() => import('./pages/Organizations'))
 const OrganizationDetail = lazy(() => import('./pages/OrganizationDetail'))
 const Products = lazy(() => import('./pages/Products'))
 const Inventory = lazy(() => import('./pages/Inventory'))
+const Suppliers = lazy(() => import('./pages/Suppliers'))
 const Users = lazy(() => import('./pages/Users'))
 const Customers = lazy(() => import('./pages/Customers'))
 const Transactions = lazy(() => import('./pages/Transactions'))
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="/organizations/:id" element={<OrganizationDetail />} />
         <Route path="/products" element={<Products />} />
         <Route path="/inventory" element={<Inventory />} />
+        <Route path="/suppliers" element={<Suppliers />} />
         <Route path="/users" element={<Users />} />
         <Route path="/customers" element={<Customers />} />
         <Route path="/transactions" element={<Transactions />} />

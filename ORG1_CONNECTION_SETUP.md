@@ -1,34 +1,16 @@
-# Organization 1 direct Supabase connection
+# Organization 1 secure connection
 
-The Super Admin app now has a separate public Supabase client for Organization 1 and a dashboard connection test card.
+Organization 1 (`P Retail Co. - Electronics`) is a separate Supabase project. Operational data is now retrieved through a Vercel serverless API rather than directly from the browser.
 
-## Environment variables
+See [ORG1_BACKEND_SETUP.md](./ORG1_BACKEND_SETUP.md) for required server environment variables and deployment steps.
 
-Add these to the Super Admin project's local `.env` file and to the Super Admin Vercel project's Environment Variables:
+Keep the existing public Super Admin frontend variables:
 
 ```env
-VITE_ORG1_SUPABASE_URL=https://qqziqhdvntuvqeyymmgb.supabase.co
-VITE_ORG1_SUPABASE_ANON_KEY=YOUR_ORG1_PUBLISHABLE_OR_LEGACY_ANON_KEY
+VITE_SUPABASE_URL=YOUR_SUPER_ADMIN_PROJECT_URL
+VITE_SUPABASE_ANON_KEY=YOUR_SUPER_ADMIN_PUBLISHABLE_OR_LEGACY_ANON_KEY
 ```
 
-Keep the existing `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the Super Admin project. Do not replace them. Never put a service-role or secret key in a `VITE_` variable.
+Do not add an Organization 1 service-role key or any other secret to a `VITE_` variable. The old `VITE_ORG1_SUPABASE_URL` and `VITE_ORG1_SUPABASE_ANON_KEY` direct-browser configuration is no longer used by the updated dashboard.
 
-## Test locally
-
-1. Save `.env` in the project root.
-2. Stop Vite with `Ctrl+C` and restart using `npm run dev`.
-3. Sign in to Super Admin and open Dashboard.
-4. Find **Organization 1 connection** and click **Test connection**.
-
-## Test on Vercel
-
-Add both Organization 1 variables to the Super Admin Vercel project for the required deployment environments, then redeploy. Open the dashboard and click **Test connection**.
-
-The test reads only `organizations`, `fact_sales`, `fact_inventory`, and `fact_purchases`. The Organization 1 project must grant the `anon` role SELECT access and have matching SELECT RLS policies for these tables. This demo setup makes those selected tables publicly readable to anyone with the project's publishable/anon key; use demo data only.
-
-This first step verifies the direct connection. It does not yet replace the existing dashboard metrics or connect Organization 1 data to every chart.
-
-
-## Match Organization 1 Admin dashboard metrics
-
-Run `ORG1_DASHBOARD_VIEW_ACCESS.sql` in the Organization 1 Supabase SQL Editor. It grants the public `anon` role SELECT access to the aggregate `v_dashboard_summary` and `v_top_products` views only. The Super Admin overview uses these views for active product count, active customer count, low-stock alerts, and top-product ranking so the displayed figures follow Organization 1's own dashboard definitions.
+The Organization 1 API validates the Super Admin session against the Super Admin project and only reads records belonging to Organization ID `11111111-1111-4111-8111-111111111111`.

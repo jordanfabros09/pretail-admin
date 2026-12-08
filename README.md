@@ -63,3 +63,7 @@ supabase/
 - English (US) only; currency changes formatting but doesn't convert amounts.
 - Failed sign-ins are visible in Supabase's own Auth logs, not the app's audit log.
 - Audit chain proves entries weren't altered; a person with full database-owner access could rebuild it — guard owner access and export archives.
+
+## Organization 1 operational data
+
+The Super Admin dashboard reads Organization 1 operational data through a protected Vercel API. Configure the server-only credentials described in [ORG1_BACKEND_SETUP.md](./ORG1_BACKEND_SETUP.md) before deploying. The Organization 1 pages are read-only in this integration; operational changes should continue to be made in the Organization 1 system until write endpoints are implemented and reviewed.
