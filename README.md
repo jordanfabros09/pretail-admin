@@ -1,0 +1,65 @@
+# P Retail Company – Super Admin
+
+A secure, responsive admin web app for a retail company with three organizations (Electronics, Clothing, Furniture),
+built from the Figma file *MIDTERM-TERMPROJECT*. **React + Vite + Tailwind CSS** on the front, **Supabase** (PostgreSQL, Auth,
+Storage, Edge Functions) behind it, deployable to **Vercel**.
+
+## Quick start (about 20 minutes)
+1. Install **Node.js 20.19+ or 22.12+** and VS Code.
+2. Create the database: follow **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)** (new Supabase project → paste `supabase/setup_all.sql` → create your admin user).
+3. Copy `.env.example` to `.env` and paste your Supabase URL and **anon** key.
+4. In a terminal in this folder: `npm install` then `npm run dev`, and open http://localhost:5173.
+5. Deploy when ready: **[DEPLOYMENT.md](DEPLOYMENT.md)**.
+
+## Guides
+| File | Purpose |
+|---|---|
+| [SUPABASE_SETUP.md](SUPABASE_SETUP.md) | Create/configure Supabase, auth, RLS, storage, the staff Edge Function |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Vercel deployment, live smoke test, backups, rollback |
+| [TESTING.md](TESTING.md) | Automated + manual tests, what they prove |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Symptom → fix, grouped by area |
+
+## Screens (all connected to the database)
+Login · Dashboard · Organizations (+ detail with 7 tabs) · Products (+ CSV import) · Users & Staff · Customers · Transactions (+ record sale, refund)
+· Inventory (+ stock history) · Reports (consolidated / sales / inventory, CSV + print) · Activity & audit logs · System settings · Profile (photo, password, 2FA).
+
+## How security works
+- **Row Level Security** on every table; signed-out visitors can read nothing; only an active **Super Admin** can read or change company data.
+- **Two-factor authentication** is enforced by the database itself once enrolled.
+- Roles can't be self-granted; Super Admin is created only inside Supabase. The secret `service_role` key is used **only** inside the `staff-admin` Edge Function, never in the browser.
+- Sales and stock changes are single database transactions; prices are read server-side; stock history, transactions and audit logs are append-only.
+- The audit log is **tamper-evident** (hash chain) and can be verified from the app.
+- Every important change is audited with who, when, from where, and before/after values.
+
+## Commands
+| Command | What it does |
+|---|---|
+| `npm run dev` | Run locally |
+| `npm run build` / `npm run preview` | Production build / try it locally |
+| `npm test` | 136 automated tests |
+| `npm run lint` | Code check |
+
+## Folder structure
+```
+src/
+  pages/        one file per screen (loaded on demand)
+  components/   ui/ (buttons, tables, modals, toasts…), layout/ (sidebar, top bar), dialogs and widgets
+  context/      AuthContext (sign-in, roles, 2FA), SettingsContext (company currency/date/time zone)
+  hooks/        useQuery (loading/error handling), useDebounce, useIdleLogout
+  lib/          Supabase client, formatting, CSV, dates, validation helpers
+  test/         automated tests (with a pretend Supabase)
+supabase/
+  migrations/   12 numbered SQL files (the database, step by step)
+  setup_all.sql all migrations in one file for the SQL Editor
+  upgrade_stageN.sql  only for databases created at an older stage
+  functions/staff-admin/  server-side function for creating/deactivating staff
+  bootstrap_super_admin.sql · seed.sql (dev sample data) · health_check.sql
+  tests/security_tests.sql   89 database security checks
+```
+
+## Known limits (by design, stated honestly)
+- **Only the Super Admin can sign in.** Managers/staff exist as records and roles; portal access for them isn't built.
+- **No email alerts / weekly summary yet** (alerts show in the bell menu); needs an email service.
+- English (US) only; currency changes formatting but doesn't convert amounts.
+- Failed sign-ins are visible in Supabase's own Auth logs, not the app's audit log.
+- Audit chain proves entries weren't altered; a person with full database-owner access could rebuild it — guard owner access and export archives.
