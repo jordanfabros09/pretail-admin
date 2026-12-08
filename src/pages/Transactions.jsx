@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Download, Plus, Eye, CreditCard } from 'lucide-react'
+import { Download, CreditCard } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
@@ -11,20 +11,17 @@ import FilterBar from '../components/ui/FilterBar'
 import { TxnStatusBadge } from '../components/ui/Badges'
 import { EmptyState } from '../components/ui/States'
 import { Field, Input, Select } from '../components/ui/Field'
-import TransactionDetail from '../components/TransactionDetail'
-import RecordSaleModal from '../components/RecordSaleModal'
 import { useToast } from '../components/ui/Toast'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
-import { supabase } from '../lib/supabaseClient'
-import { cleanSearch, unwrap } from '../lib/db'
+import { cleanSearch } from '../lib/db'
+import { org1Api } from '../lib/org1Api'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatShortDateTime, money, num, PAYMENT_LABELS, paymentText } from '../lib/format'
 
 const PAGE = 10
 const iso = (d) => d.toISOString().slice(0, 10)
 const daysAgo = (n) => iso(new Date(Date.now() - n * 86400000))
-const nextDay = (s) => iso(new Date(new Date(`${s}T00:00:00Z`).getTime() + 86400000))
 
 function Kpi({ label, count, amount, pct, badgeTone, loading }) {
   return (
@@ -42,44 +39,30 @@ export default function Transactions() {
   const [search, setSearch] = useState('')
   const [from, setFrom] = useState(daysAgo(29))
   const [to, setTo] = useState(iso(new Date()))
-  const [org, setOrg] = useState(params.get('org') || 'all')
   const [status, setStatus] = useState(params.get('status') || 'all')
   const [method, setMethod] = useState('all')
   const [page, setPage] = useState(1)
-  const [selected, setSelected] = useState(null)
-  const [recording, setRecording] = useState(false)
   const q = useDebounce(cleanSearch(search))
   const validRange = /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to
 
-  const orgs = useQuery(async () => unwrap(await supabase.from('organizations').select('id,name').order('name')), [])
-  const kpi = useQuery(async () => validRange ? unwrap(await supabase.rpc('transaction_kpis', { p_from: from, p_to: to, p_org: org === 'all' ? null : org })) : null, [from, to, org])
-
-  const build = () => {
-    let query = supabase.from('v_transactions').select('*', { count: 'exact' }).gte('occurred_at', from).lt('occurred_at', nextDay(to))
-    if (q) query = query.or(`txn_code.ilike.%${q}%,customer_name.ilike.%${q}%,first_product.ilike.%${q}%,staff_name.ilike.%${q}%`)
-    if (org !== 'all') query = query.eq('organization_id', org)
-    if (status !== 'all') query = query.eq('status', status)
-    if (method !== 'all') query = query.eq('payment_method', method)
-    return query.order('occurred_at', { ascending: false })
-  }
-  const list = useQuery(async () => validRange ? unwrap(await build().range((page - 1) * PAGE, page * PAGE - 1)) : { data: [], count: 0 }, [q, from, to, org, status, method, page])
+  const kpi = useQuery(() => validRange ? org1Api('transaction-kpis', { from, to }) : null, [from, to])
+  const list = useQuery(() => validRange ? org1Api('transactions', { page, limit: PAGE, search: q, from, to, status, method }) : { data: [], count: 0 }, [q, from, to, status, method, page, validRange])
 
   const change = (setter) => (v) => { setter(v); setPage(1) }
-  const hasFilters = Boolean(search || org !== 'all' || status !== 'all' || method !== 'all' || from !== daysAgo(29) || to !== iso(new Date()))
+  const hasFilters = Boolean(search || status !== 'all' || method !== 'all' || from !== daysAgo(29) || to !== iso(new Date()))
   const k = kpi.data
   const pct = (n) => (k?.total_count ? `${((n / k.total_count) * 100).toFixed(1)}%` : '0%')
-  const refresh = () => { list.reload(); kpi.reload(); setSelected(null) }
 
   const exportCsv = async () => {
     try {
-      const rows = unwrap(await build().range(0, 4999)).data
+      const response = await org1Api('transactions', { page: 1, limit: 5000, search: q, from, to, status, method })
+      const rows = response.data
       downloadCsv(`transactions-${from}-to-${to}.csv`, toCsv(rows, [
         { header: 'Transaction ID', value: (r) => r.txn_code }, { header: 'Date', value: (r) => r.occurred_at }, { header: 'Customer', value: (r) => r.customer_name },
         { header: 'Organization', value: (r) => r.organization_name }, { header: 'Items', value: (r) => r.item_count }, { header: 'First product', value: (r) => r.first_product },
         { header: 'Subtotal', value: (r) => r.subtotal }, { header: 'Discount', value: (r) => r.discount }, { header: 'Total', value: (r) => r.total },
         { header: 'Payment', value: (r) => paymentText(r) }, { header: 'Status', value: (r) => r.status }, { header: 'Staff', value: (r) => r.staff_name },
       ]))
-      supabase.rpc('log_activity', { p_action: `Exported ${rows.length} transactions`, p_module: 'Transactions' })
       toast.success('Export ready', `${rows.length} transactions exported${rows.length === 5000 ? ' (first 5,000)' : ''}.`)
     } catch { toast.error('Couldn’t export transactions', 'Please try again.') }
   }
@@ -94,13 +77,12 @@ export default function Transactions() {
     { key: 'payment', header: 'Payment', render: (t) => paymentText(t) },
     { key: 'status', header: 'Status', render: (t) => <TxnStatusBadge status={t.status} /> },
     { key: 'staff_name', header: 'Staff', render: (t) => t.staff_name ?? '—' },
-    { key: 'view', header: 'Details', render: (t) => <button aria-label={`View ${t.txn_code}`} onClick={(e) => { e.stopPropagation(); setSelected(t) }} className="rounded-md p-1.5 text-ink-muted hover:bg-surface hover:text-ink"><Eye size={15} /></button> },
   ]
 
   return (
     <>
-      <PageHeader crumb="Finance / Transactions" title="Transaction monitoring" description="Monitor payment activity across organizations, staff, products, and settlement states."
-        actions={<><Button icon={Download} onClick={exportCsv} disabled={!validRange}>Export</Button><Button variant="primary" icon={Plus} onClick={() => setRecording(true)}>Record sale</Button></>} />
+      <PageHeader crumb="Finance / Transactions" title="Transaction monitoring" description="Monitor Organization 1 payment activity, products, and settlement states."
+        actions={<Button icon={Download} onClick={exportCsv} disabled={!validRange}>Export</Button>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Transactions in period" loading={kpi.loading} count={k?.total_count} amount={k?.total_amount} />
@@ -116,20 +98,17 @@ export default function Transactions() {
       </div>
 
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search by ID, customer, product or staff…" hasFilters={hasFilters}
-        onClear={() => { setSearch(''); setOrg('all'); setStatus('all'); setMethod('all'); setFrom(daysAgo(29)); setTo(iso(new Date())); setPage(1) }}
+        onClear={() => { setSearch(''); setStatus('all'); setMethod('all'); setFrom(daysAgo(29)); setTo(iso(new Date())); setPage(1) }}
         selects={[
-          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...(orgs.data ?? []).map((o) => [o.id, o.name])] },
           { label: 'Status', value: status, onChange: change(setStatus), options: [['all', 'All statuses'], ['completed', 'Completed'], ['pending', 'Pending'], ['refunded', 'Refunded'], ['cancelled', 'Cancelled']] },
         ]}
         extra={<div className="w-52"><Field label="Payment method" htmlFor="t-method"><Select id="t-method" value={method} onChange={(e) => change(setMethod)(e.target.value)}>
           <option value="all">All methods</option>{Object.entries(PAYMENT_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field></div>} />
 
-      <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload} onRowClick={setSelected}
-        empty={<EmptyState icon={CreditCard} title={hasFilters ? 'No transactions match your filters' : 'No transactions in this period'} message="Try a wider date range, or record a sale." />}
+      <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload}
+        empty={<EmptyState icon={CreditCard} title={hasFilters ? 'No transactions match your filters' : 'No transactions in this period'} message="Try a wider date range or adjust your filters." />}
         footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count ?? 0} onPage={setPage} />} />
 
-      {selected && <TransactionDetail key={selected.id} txn={selected} onClose={() => setSelected(null)} onChanged={refresh} />}
-      <RecordSaleModal open={recording} defaultOrg={org} onClose={() => setRecording(false)} onSaved={refresh} />
     </>
   )
 }

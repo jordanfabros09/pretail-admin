@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Download, UserPlus, Eye, Pencil, Mail, ArrowRight, TrendingUp, Crown, Users as UsersIcon } from 'lucide-react'
+import { Download, Eye, Mail, TrendingUp, Crown, Users as UsersIcon } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
@@ -11,13 +11,11 @@ import Avatar from '../components/ui/Avatar'
 import { CustomerStatusBadge } from '../components/ui/Badges'
 import { EmptyState } from '../components/ui/States'
 import { Field, Select } from '../components/ui/Field'
-import CustomerFormModal from '../components/CustomerFormModal'
-import CustomerHistoryModal from '../components/CustomerHistoryModal'
 import { useToast } from '../components/ui/Toast'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
-import { supabase } from '../lib/supabaseClient'
-import { cleanSearch, unwrap } from '../lib/db'
+import { cleanSearch } from '../lib/db'
+import { org1Api } from '../lib/org1Api'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatDate, formatShortDateTime, money, num } from '../lib/format'
 
@@ -43,22 +41,11 @@ export default function Customers() {
   const [sort, setSort] = useState('recent')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState(null)
-  const [formCustomer, setFormCustomer] = useState(undefined)
-  const [history, setHistory] = useState(null)
   const q = useDebounce(cleanSearch(search))
 
-  const orgs = useQuery(async () => unwrap(await supabase.from('organizations').select('id,name').order('name')), [])
-  const kpi = useQuery(async () => unwrap(await supabase.rpc('customer_kpis')), [])
-
-  const build = () => {
-    let query = supabase.from('v_customers').select('*', { count: 'exact' })
-    if (q) query = query.or(`full_name.ilike.%${q}%,email.ilike.%${q}%,customer_code.ilike.%${q}%,phone.ilike.%${q}%`)
-    if (org !== 'all') query = query.contains('org_ids', [org])
-    if (status !== 'all') query = query.eq('status', status)
-    if (range !== 'any') query = query.gte('last_txn_at', new Date(Date.now() - Number(range) * 86400000).toISOString())
-    return sort === 'spend' ? query.order('total_spent', { ascending: false }) : sort === 'name' ? query.order('full_name') : query.order('last_txn_at', { ascending: false, nullsFirst: false })
-  }
-  const list = useQuery(async () => unwrap(await build().range((page - 1) * PAGE, page * PAGE - 1)), [q, org, status, range, sort, page])
+  const orgs = useQuery(async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'P Retail Co. - Electronics' }], [])
+  const kpi = useQuery(() => org1Api('customer-kpis'), [])
+  const list = useQuery(() => org1Api('customers', { page, limit: PAGE, search: q, status, range, sort }), [q, status, range, sort, page])
 
   const change = (setter) => (v) => { setter(v); setPage(1) }
   const hasFilters = Boolean(search || org !== 'all' || status !== 'all' || range !== 'any' || sort !== 'recent')
@@ -67,13 +54,13 @@ export default function Customers() {
 
   const exportCsv = async () => {
     try {
-      const rows = unwrap(await build().range(0, 4999)).data
+      const response = await org1Api('customers', { page: 1, limit: 5000, search: q, status, range, sort })
+      const rows = response.data
       downloadCsv(`customers-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows, [
         { header: 'Customer ID', value: (r) => r.customer_code }, { header: 'Name', value: (r) => r.full_name }, { header: 'Email', value: (r) => r.email },
         { header: 'Phone', value: (r) => r.phone }, { header: 'Status', value: (r) => r.status }, { header: 'Purchases', value: (r) => r.purchases },
         { header: 'Total spending', value: (r) => r.total_spent }, { header: 'Last transaction', value: (r) => r.last_txn_at }, { header: 'Member since', value: (r) => r.created_at },
       ]))
-      supabase.rpc('log_activity', { p_action: `Exported ${rows.length} customers`, p_module: 'Customers' })
       toast.success('Export ready', `${rows.length} customers exported${rows.length === 5000 ? ' (first 5,000)' : ''}.`)
     } catch { toast.error('Couldn’t export customers', 'Please try again.') }
   }
@@ -87,15 +74,13 @@ export default function Customers() {
     { key: 'total_spent', header: 'Total spending', render: (c) => money(c.total_spent) },
     { key: 'last', header: 'Last transaction', render: (c) => c.last_txn_at ? `${formatShortDateTime(c.last_txn_at).split(' · ')[0]} · ${money(c.last_txn_total, { compact: true })}` : '—' },
     { key: 'status', header: 'Status', render: (c) => <CustomerStatusBadge status={c.status} /> },
-    { key: 'actions', header: 'Actions', render: (c) => (<div className="flex gap-0.5">
-      <button aria-label={`View ${c.full_name}`} onClick={() => setSelected(c)} className="rounded-md p-1.5 text-ink-muted hover:bg-surface hover:text-ink"><Eye size={15} /></button>
-      <button aria-label={`Edit ${c.full_name}`} onClick={(e) => { e.stopPropagation(); setFormCustomer(c) }} className="rounded-md p-1.5 text-ink-muted hover:bg-surface hover:text-ink"><Pencil size={15} /></button></div>) },
+    { key: 'actions', header: 'Details', render: (c) => <button aria-label={`View ${c.full_name}`} onClick={() => setSelected(c)} className="rounded-md p-1.5 text-ink-muted hover:bg-surface hover:text-ink"><Eye size={15} /></button> },
   ]
 
   return (
     <>
-      <PageHeader crumb="CRM / Customers" title="Customer directory" description="Review customer profiles, purchase history, lifetime value, and account standing."
-        actions={<><Button icon={Download} onClick={exportCsv}>Export customers</Button><Button variant="primary" icon={UserPlus} onClick={() => setFormCustomer(null)}>Add customer</Button></>} />
+      <PageHeader crumb="CRM / Customers" title="Customer directory" description="Review Organization 1 customer profiles, purchase activity, lifetime value, and account standing."
+        actions={<Button icon={Download} onClick={exportCsv}>Export customers</Button>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Total customers" icon={UsersIcon} loading={kpi.loading} value={num(k?.total)} badge={k ? `+${num(k.new_30d)} in 30 days` : null} badgeTone="success" />
@@ -115,7 +100,7 @@ export default function Customers() {
           <option value="recent">Most recent purchase</option><option value="spend">Highest spending</option><option value="name">Name</option></Select></Field></div>} />
 
       <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload} onRowClick={setSelected}
-        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No customers match your filters' : 'No customers yet'} message="Customers appear here when you add them or record a sale." />}
+        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No customers match your filters' : 'No customers yet'} message="Customer records synchronized from Organization 1 appear here." />}
         footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count ?? 0} onPage={setPage} />} />
 
       {selected && (
@@ -124,7 +109,6 @@ export default function Customers() {
             <div><h3 className="text-[15px] font-bold text-ink">Customer detail view</h3><p className="text-[11px] text-ink-muted">{selected.customer_code} · {selected.full_name}</p></div>
             <div className="flex gap-2">
               {selected.email ? <a href={`mailto:${selected.email}`} className="inline-flex h-[38px] items-center gap-2 rounded-lg border border-line-strong bg-white px-3.5 text-[13px] text-ink-2 hover:bg-surface"><Mail size={15} /> Email customer</a> : null}
-              <Button variant="primary" icon={ArrowRight} onClick={() => setHistory(selected)}>View full history</Button>
               <Button variant="ghost" onClick={() => setSelected(null)}>Close</Button>
             </div>
           </div>
@@ -140,8 +124,6 @@ export default function Customers() {
         </Card>
       )}
 
-      <CustomerFormModal open={formCustomer !== undefined} customer={formCustomer ?? undefined} onClose={() => setFormCustomer(undefined)} onSaved={() => { list.reload(); kpi.reload(); setSelected(null) }} />
-      <CustomerHistoryModal customer={history} onClose={() => setHistory(null)} />
     </>
   )
 }

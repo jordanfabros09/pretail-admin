@@ -1,0 +1,829 @@
+import { createClient } from "@supabase/supabase-js";
+
+const ORG1_ID = "11111111-1111-4111-8111-111111111111";
+
+const mainUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+const mainServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const org1Url = process.env.ORG1_SUPABASE_URL;
+const org1ServiceKey = process.env.ORG1_SUPABASE_SERVICE_ROLE_KEY;
+
+const clientOptions = {
+  auth: { persistSession: false, autoRefreshToken: false },
+};
+
+const send = (res, status, body) => res.status(status).json(body);
+const number = (v) => Number(v ?? 0);
+const safeSearch = (value) =>
+  String(value || "")
+    .replace(/[%,()]/g, " ")
+    .trim()
+    .slice(0, 100);
+
+function clients() {
+  if (!mainUrl || !mainServiceKey || !org1Url || !org1ServiceKey) {
+    throw new Error(
+      "Server configuration is incomplete. Check your server environment variables.",
+    );
+  }
+
+  return {
+    main: createClient(mainUrl, mainServiceKey, clientOptions),
+    org1: createClient(org1Url, org1ServiceKey, clientOptions),
+  };
+}
+
+async function authorize(req, main) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+
+  if (!token) return false;
+
+  const {
+    data: { user },
+    error,
+  } = await main.auth.getUser(token);
+  if (error || !user) return false;
+
+  const [
+    { data: profile, error: profileError },
+    { data: role, error: roleError },
+  ] = await Promise.all([
+    main
+      .from("profiles")
+      .select("id,is_active")
+      .eq("id", user.id)
+      .maybeSingle(),
+    main.from("user_roles").select("role").eq("user_id", user.id).maybeSingle(),
+  ]);
+
+  return (
+    !profileError &&
+    !roleError &&
+    profile?.is_active === true &&
+    role?.role === "super_admin"
+  );
+}
+
+async function rows(query) {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+async function allRows(makeQuery, pageSize = 1000) {
+  const result = [];
+
+  for (let start = 0; ; start += pageSize) {
+    const batch = await rows(makeQuery().range(start, start + pageSize - 1));
+
+    result.push(...batch);
+
+    if (batch.length < pageSize) return result;
+  }
+}
+
+async function products(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(100, Math.max(1, Number(query.limit || 10)));
+  const search = safeSearch(query.search);
+
+  const buildProducts = () => {
+    let q = db.from("products").select("*").eq("organization_id", ORG1_ID);
+
+    if (search) {
+      q = q.or(
+        `product_name.ilike.%${search}%,sku.ilike.%${search}%,model_number.ilike.%${search}%`,
+      );
+    }
+
+    if (query.lifecycle === "active") q = q.eq("status", "active");
+    if (query.lifecycle === "inactive") q = q.neq("status", "active");
+
+    return q.order("created_at", { ascending: false });
+  };
+
+  const list = await allRows(buildProducts);
+  const ids = list.map((p) => p.id);
+
+  const [dimensions, stockRows] = await Promise.all([
+    ids.length
+      ? allRows(() =>
+          db
+            .from("dim_product")
+            .select("product_id,category_name,brand_name")
+            .eq("organization_id", ORG1_ID)
+            .in("product_id", ids),
+        )
+      : [],
+    ids.length
+      ? allRows(() =>
+          db
+            .from("inventory")
+            .select("product_id,current_stock,threshold,last_updated_at")
+            .eq("organization_id", ORG1_ID)
+            .in("product_id", ids),
+        )
+      : [],
+  ]);
+
+  const dimMap = new Map(dimensions.map((d) => [d.product_id, d]));
+  const stockMap = new Map();
+  const thresholdMap = new Map();
+  const updatedMap = new Map();
+
+  for (const item of stockRows) {
+    stockMap.set(
+      item.product_id,
+      (stockMap.get(item.product_id) || 0) + number(item.current_stock),
+    );
+
+    thresholdMap.set(
+      item.product_id,
+      Math.max(thresholdMap.get(item.product_id) || 0, number(item.threshold)),
+    );
+
+    if (
+      !updatedMap.has(item.product_id) ||
+      String(item.last_updated_at) > String(updatedMap.get(item.product_id))
+    ) {
+      updatedMap.set(item.product_id, item.last_updated_at);
+    }
+  }
+
+  let result = list.map((p) => {
+    const stock = stockMap.get(p.id) || 0;
+    const threshold = thresholdMap.get(p.id) || number(p.reorder_level);
+    const d = dimMap.get(p.id) || {};
+
+    return {
+      ...p,
+      product_code: p.sku,
+      name: p.product_name,
+      price: p.selling_price,
+      organization_name: "P Retail Co. - Electronics",
+      category_name: d.category_name || null,
+      brand_name: d.brand_name || null,
+      stock_quantity: stock,
+      reorder_threshold: threshold,
+      stock_status:
+        stock <= 0
+          ? "out_of_stock"
+          : stock <= threshold
+            ? "low_stock"
+            : "in_stock",
+      is_active: p.status === "active",
+      last_movement_at: updatedMap.get(p.id) || p.updated_at,
+    };
+  });
+
+  if (query.category && query.category !== "all") {
+    result = result.filter((p) => p.category_name === query.category);
+  }
+
+  if (query.stock && query.stock !== "all") {
+    result = result.filter((p) => p.stock_status === query.stock);
+  }
+
+  const count = result.length;
+
+  return {
+    count,
+    data: result.slice((page - 1) * limit, page * limit),
+  };
+}
+
+async function inventory(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(100, Math.max(1, Number(query.limit || 10)));
+
+  const list = await allRows(() =>
+    db
+      .from("inventory")
+      .select("*")
+      .eq("organization_id", ORG1_ID)
+      .order("last_updated_at", { ascending: false }),
+  );
+
+  const productIds = [...new Set(list.map((r) => r.product_id))];
+  const warehouseIds = [...new Set(list.map((r) => r.warehouse_id))];
+
+  const [productRows, warehouseRows] = await Promise.all([
+    productIds.length
+      ? allRows(() =>
+          db
+            .from("products")
+            .select("id,sku,product_name,reorder_level,status,updated_at")
+            .eq("organization_id", ORG1_ID)
+            .in("id", productIds),
+        )
+      : [],
+    warehouseIds.length
+      ? allRows(() =>
+          db
+            .from("warehouses")
+            .select("id,warehouse_name,location")
+            .eq("organization_id", ORG1_ID)
+            .in("id", warehouseIds),
+        )
+      : [],
+  ]);
+
+  const pm = new Map(productRows.map((p) => [p.id, p]));
+  const wm = new Map(warehouseRows.map((w) => [w.id, w]));
+
+  let result = list.map((r) => {
+    const p = pm.get(r.product_id) || {};
+    const stock = number(r.current_stock);
+    const threshold = number(r.threshold ?? p.reorder_level);
+
+    return {
+      ...r,
+      name: p.product_name || "Unknown product",
+      sku: p.sku || "",
+      product_name: p.product_name || "Unknown product",
+      product_code: p.sku || "",
+      organization_name: "P Retail Co. - Electronics",
+      warehouse_name: wm.get(r.warehouse_id)?.warehouse_name || "",
+      stock_quantity: stock,
+      reorder_threshold: threshold,
+      stock_status:
+        stock <= 0
+          ? "out_of_stock"
+          : stock <= threshold
+            ? "low_stock"
+            : "in_stock",
+      last_movement_at: r.last_updated_at,
+    };
+  });
+
+  if (query.search) {
+    const s = safeSearch(query.search).toLowerCase();
+    result = result.filter((r) =>
+      `${r.name} ${r.sku}`.toLowerCase().includes(s),
+    );
+  }
+
+  if (query.stock && query.stock !== "all") {
+    result = result.filter((r) => r.stock_status === query.stock);
+  }
+
+  const count = result.length;
+
+  return {
+    count,
+    data: result.slice((page - 1) * limit, page * limit),
+  };
+}
+
+async function transactions(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(5000, Math.max(1, Number(query.limit || 10)));
+
+  let q = db
+    .from("sales_transactions")
+    .select("*", { count: "exact" })
+    .eq("organization_id", ORG1_ID);
+
+  if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00`);
+  if (query.to) q = q.lt("transaction_date", `${query.to}T23:59:59.999`);
+  if (query.status && query.status !== "all") q = q.eq("status", query.status);
+
+  const search = safeSearch(query.search);
+  if (search) q = q.ilike("transaction_no", `%${search}%`);
+
+  const { data, error, count } = await q
+    .order("transaction_date", { ascending: false })
+    .range((page - 1) * limit, page * limit - 1);
+
+  if (error) throw new Error(error.message);
+
+  const list = data || [];
+  const customerIds = [
+    ...new Set(list.map((r) => r.customer_id).filter(Boolean)),
+  ];
+  const staffIds = [...new Set(list.map((r) => r.staff_id).filter(Boolean))];
+  const txnIds = list.map((r) => r.id);
+
+  const [customerRows, staffRows, itemRows, paymentRows] = await Promise.all([
+    customerIds.length
+      ? rows(
+          db
+            .from("customers")
+            .select("id,first_name,last_name,email,phone")
+            .eq("organization_id", ORG1_ID)
+            .in("id", customerIds),
+        )
+      : [],
+    staffIds.length
+      ? rows(
+          db
+            .from("staff")
+            .select("*")
+            .eq("organization_id", ORG1_ID)
+            .in("id", staffIds),
+        )
+      : [],
+    txnIds.length
+      ? rows(
+          db
+            .from("transaction_items")
+            .select(
+              "id,transaction_id,product_id,quantity,unit_price,line_total,products(product_name)",
+            )
+            .in("transaction_id", txnIds),
+        )
+      : [],
+    txnIds.length
+      ? rows(
+          db
+            .from("payments")
+            .select("id,transaction_id,payment_method,amount,payment_status")
+            .in("transaction_id", txnIds),
+        )
+      : [],
+  ]);
+
+  const cm = new Map(customerRows.map((c) => [c.id, c]));
+  const sm = new Map(staffRows.map((s) => [s.id, s]));
+
+  const result = list.map((t) => {
+    const c = cm.get(t.customer_id);
+    const s = sm.get(t.staff_id);
+    const items = itemRows.filter((i) => i.transaction_id === t.id);
+    const pays = paymentRows.filter((p) => p.transaction_id === t.id);
+
+    return {
+      ...t,
+      txn_code: t.transaction_no,
+      occurred_at: t.transaction_date,
+      customer_name: c
+        ? `${c.first_name || ""} ${c.last_name || ""}`.trim()
+        : "Walk-in customer",
+      customer_email: c?.email || "",
+      staff_name:
+        s?.full_name ||
+        `${s?.first_name || ""} ${s?.last_name || ""}`.trim() ||
+        "—",
+      organization_name: "P Retail Co. - Electronics",
+      item_count: items.length,
+      first_product: items[0]?.products?.product_name || "—",
+      discount: t.discount_amount,
+      total: t.total_amount,
+      payment_method: pays[0]?.payment_method || "—",
+      payments: pays,
+      items,
+    };
+  });
+
+  const filtered =
+    query.method && query.method !== "all"
+      ? result.filter((t) => t.payment_method === query.method)
+      : result;
+
+  return {
+    count:
+      query.method && query.method !== "all" ? filtered.length : count || 0,
+    data: filtered,
+  };
+}
+
+async function customers(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(5000, Math.max(1, Number(query.limit || 10)));
+  const search = safeSearch(query.search);
+
+  const buildCustomers = () => {
+    let q = db.from("customers").select("*").eq("organization_id", ORG1_ID);
+
+    if (search) {
+      q = q.or(
+        `first_name.ilike.%${search}%,last_name.ilike.%${search}%,email.ilike.%${search}%,customer_code.ilike.%${search}%`,
+      );
+    }
+
+    if (query.status && query.status !== "all") {
+      q = q.eq("status", query.status);
+    }
+
+    return q.order("created_at", { ascending: false });
+  };
+
+  const list = await allRows(buildCustomers);
+  const ids = list.map((c) => c.id);
+
+  const txns = ids.length
+    ? await allRows(() =>
+        db
+          .from("sales_transactions")
+          .select("id,customer_id,total_amount,transaction_date,status")
+          .eq("organization_id", ORG1_ID)
+          .in("customer_id", ids),
+      )
+    : [];
+
+  let result = list.map((c) => {
+    const own = txns.filter((t) => t.customer_id === c.id);
+    const completed = own.filter((t) => t.status === "completed");
+    const last = own
+      .slice()
+      .sort((a, b) =>
+        String(b.transaction_date).localeCompare(String(a.transaction_date)),
+      )[0];
+
+    return {
+      ...c,
+      full_name: `${c.first_name || ""} ${c.last_name || ""}`.trim(),
+      purchases: own.length,
+      total_spent: completed.reduce((n, t) => n + number(t.total_amount), 0),
+      last_txn_at: last?.transaction_date || null,
+      last_txn_total: last?.total_amount || 0,
+      org_ids: [ORG1_ID],
+      org_names: ["P Retail Co. - Electronics"],
+    };
+  });
+
+  if (query.range && query.range !== "any") {
+    const cutoff = Date.now() - Number(query.range) * 86400000;
+    result = result.filter(
+      (c) => c.last_txn_at && new Date(c.last_txn_at).getTime() >= cutoff,
+    );
+  }
+
+  if (query.sort === "spend") {
+    result.sort((a, b) => number(b.total_spent) - number(a.total_spent));
+  } else if (query.sort === "name") {
+    result.sort((a, b) => a.full_name.localeCompare(b.full_name));
+  } else {
+    result.sort((a, b) =>
+      String(b.last_txn_at || "").localeCompare(String(a.last_txn_at || "")),
+    );
+  }
+
+  const count = result.length;
+
+  return {
+    count,
+    data: result.slice((page - 1) * limit, page * limit),
+  };
+}
+
+async function suppliers(db, query) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(5000, Math.max(1, Number(query.limit || 10)));
+
+  let q = db
+    .from("suppliers")
+    .select("*", { count: "exact" })
+    .eq("organization_id", ORG1_ID);
+
+  const search = safeSearch(query.search);
+
+  if (search) {
+    q = q.or(
+      `supplier_name.ilike.%${search}%,supplier_code.ilike.%${search}%,email.ilike.%${search}%`,
+    );
+  }
+
+  const { data, error, count } = await q
+    .order("supplier_name")
+    .range((page - 1) * limit, page * limit - 1);
+
+  if (error) throw new Error(error.message);
+
+  const list = data || [];
+  const ids = list.map((s) => s.id);
+
+  const orders = ids.length
+    ? await allRows(() =>
+        db
+          .from("purchase_orders")
+          .select("id,supplier_id,total_amount,status")
+          .eq("organization_id", ORG1_ID)
+          .in("supplier_id", ids),
+      )
+    : [];
+
+  return {
+    count: count || 0,
+    data: list.map((s) => {
+      const own = orders.filter((o) => o.supplier_id === s.id);
+
+      return {
+        ...s,
+        purchase_order_count: own.length,
+        purchase_amount: own.reduce((n, o) => n + number(o.total_amount), 0),
+      };
+    }),
+  };
+}
+
+async function reports(db) {
+  const [sales, inventoryRows, purchases, productRows] = await Promise.all([
+    allRows(() =>
+      db
+        .from("fact_sales")
+        .select(
+          "transaction_id,quantity,sales_amount,cost_amount,profit,date_key",
+        )
+        .eq("organization_id", ORG1_ID),
+    ),
+    allRows(() =>
+      db
+        .from("inventory")
+        .select("product_id,current_stock,threshold")
+        .eq("organization_id", ORG1_ID),
+    ),
+    allRows(() =>
+      db
+        .from("fact_purchases")
+        .select("qty_ordered,qty_received,line_total")
+        .eq("organization_id", ORG1_ID),
+    ),
+    allRows(() =>
+      db
+        .from("products")
+        .select("id,cost_price")
+        .eq("organization_id", ORG1_ID),
+    ),
+  ]);
+
+  const transactionCount = new Set(sales.map((r) => r.transaction_id)).size;
+
+  return {
+    organization_id: ORG1_ID,
+    products_count: productRows.length,
+    sales: {
+      amount: sales.reduce((n, r) => n + number(r.sales_amount), 0),
+      cost: sales.reduce((n, r) => n + number(r.cost_amount), 0),
+      profit: sales.reduce((n, r) => n + number(r.profit), 0),
+      transactions: transactionCount,
+      units: sales.reduce((n, r) => n + number(r.quantity), 0),
+    },
+    inventory: {
+      units: inventoryRows.reduce((n, r) => n + number(r.current_stock), 0),
+      value: inventoryRows.reduce(
+        (n, r) =>
+          n +
+          number(r.current_stock) *
+            number(productRows.find((p) => p.id === r.product_id)?.cost_price),
+        0,
+      ),
+      healthy_units: inventoryRows
+        .filter((r) => number(r.current_stock) > number(r.threshold))
+        .reduce((n, r) => n + number(r.current_stock), 0),
+      low_stock_units: inventoryRows
+        .filter(
+          (r) =>
+            number(r.current_stock) > 0 &&
+            number(r.current_stock) <= number(r.threshold),
+        )
+        .reduce((n, r) => n + number(r.current_stock), 0),
+      low_stock: inventoryRows.filter(
+        (r) =>
+          number(r.current_stock) > 0 &&
+          number(r.current_stock) <= number(r.threshold),
+      ).length,
+      out_of_stock: inventoryRows.filter((r) => number(r.current_stock) <= 0)
+        .length,
+    },
+    purchases: {
+      amount: purchases.reduce((n, r) => n + number(r.line_total), 0),
+      ordered: purchases.reduce((n, r) => n + number(r.qty_ordered), 0),
+      received: purchases.reduce((n, r) => n + number(r.qty_received), 0),
+    },
+  };
+}
+
+async function overview(db) {
+  const [
+    organization,
+    summaryRows,
+    sales,
+    inventoryRows,
+    purchases,
+    topProducts,
+  ] = await Promise.all([
+    rows(
+      db
+        .from("organizations")
+        .select("id,org_name,currency_code")
+        .eq("id", ORG1_ID)
+        .limit(1),
+    ),
+    rows(
+      db
+        .from("v_dashboard_summary")
+        .select(
+          "organization_id,total_revenue,completed_orders,units_sold,gross_profit,product_count,customer_count,inventory_units,inventory_value,low_stock_count,purchase_spend",
+        )
+        .eq("organization_id", ORG1_ID)
+        .limit(1),
+    ),
+    allRows(() =>
+      db
+        .from("fact_sales")
+        .select("transaction_id,quantity,sales_amount,profit")
+        .eq("organization_id", ORG1_ID),
+    ),
+    allRows(() =>
+      db
+        .from("inventory")
+        .select("current_stock,threshold")
+        .eq("organization_id", ORG1_ID),
+    ),
+    allRows(() =>
+      db
+        .from("fact_purchases")
+        .select("qty_ordered,qty_received,line_total")
+        .eq("organization_id", ORG1_ID),
+    ),
+    rows(
+      db
+        .from("v_top_products")
+        .select("product_id,sku,product_name,units_sold,revenue")
+        .eq("organization_id", ORG1_ID)
+        .order("revenue", { ascending: false })
+        .limit(5),
+    ),
+  ]);
+
+  const summary = summaryRows[0];
+  if (!summary) {
+    throw new Error("No Organization 1 dashboard summary was returned.");
+  }
+
+  const sum = (list, field) => list.reduce((n, r) => n + number(r[field]), 0);
+
+  return {
+    organizationName: organization[0]?.org_name || "P Retail Co. - Electronics",
+    currency: organization[0]?.currency_code || "PHP",
+    salesAmount: number(summary.total_revenue ?? sum(sales, "sales_amount")),
+    grossProfit: number(summary.gross_profit ?? sum(sales, "profit")),
+    transactionCount: number(
+      summary.completed_orders ??
+        new Set(sales.map((r) => r.transaction_id)).size,
+    ),
+    salesLines: sales.length,
+    productsCount: number(summary.product_count),
+    customersCount: number(summary.customer_count),
+    inventoryUnits: number(
+      summary.inventory_units ?? sum(inventoryRows, "current_stock"),
+    ),
+    inventoryValue: number(summary.inventory_value),
+    lowStock: number(summary.low_stock_count),
+    outOfStock: inventoryRows.filter((r) => number(r.current_stock) <= 0)
+      .length,
+    purchaseAmount: number(
+      summary.purchase_spend ?? sum(purchases, "line_total"),
+    ),
+    unitsOrdered: sum(purchases, "qty_ordered"),
+    unitsReceived: sum(purchases, "qty_received"),
+    topProducts: topProducts.map((p) => ({
+      product_key: p.product_id,
+      product_name: p.product_name || p.sku || "Unnamed product",
+      units: number(p.units_sold),
+      revenue: number(p.revenue),
+    })),
+  };
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "GET") {
+    return send(res, 405, { error: "Method not allowed" });
+  }
+
+  let main;
+  let org1;
+
+  try {
+    ({ main, org1 } = clients());
+
+    if (!(await authorize(req, main))) {
+      return send(res, 403, { error: "Super Admin access is required." });
+    }
+
+    const resource = req.query.resource;
+    const q = req.query;
+    let result;
+
+    switch (resource) {
+      case "products":
+        result = await products(org1, q);
+        break;
+      case "inventory":
+        result = await inventory(org1, q);
+        break;
+      case "transactions":
+        result = await transactions(org1, q);
+        break;
+      case "customers":
+        result = await customers(org1, q);
+        break;
+      case "suppliers":
+        result = await suppliers(org1, q);
+        break;
+      case "reports":
+      case "summary":
+        result = await reports(org1, q);
+        break;
+      case "organizations":
+        result = [{ id: ORG1_ID, name: "P Retail Co. - Electronics" }];
+        break;
+      case "categories":
+        result = await rows(
+          org1
+            .from("dim_category")
+            .select("category_name")
+            .eq("organization_id", ORG1_ID)
+            .order("category_name"),
+        );
+        break;
+      case "overview":
+        result = await overview(org1);
+        break;
+      case "transaction-kpis": {
+        let tq = org1
+          .from("sales_transactions")
+          .select("id,total_amount,status,transaction_date")
+          .eq("organization_id", ORG1_ID);
+
+        if (q.from) tq = tq.gte("transaction_date", `${q.from}T00:00:00`);
+        if (q.to) tq = tq.lt("transaction_date", `${q.to}T23:59:59.999`);
+
+        const tx = await allRows(() => tq);
+
+        const sumStatus = (status) =>
+          tx
+            .filter((t) => t.status === status)
+            .reduce((n, t) => n + number(t.total_amount), 0);
+
+        result = {
+          total_count: tx.length,
+          total_amount: tx.reduce((n, t) => n + number(t.total_amount), 0),
+          completed_count: tx.filter((t) => t.status === "completed").length,
+          completed_amount: sumStatus("completed"),
+          pending_count: tx.filter((t) => t.status === "pending").length,
+          pending_amount: sumStatus("pending"),
+          refunded_count: tx.filter((t) =>
+            ["refunded", "cancelled"].includes(t.status),
+          ).length,
+          refunded_amount: tx
+            .filter((t) => ["refunded", "cancelled"].includes(t.status))
+            .reduce((n, t) => n + number(t.total_amount), 0),
+        };
+        break;
+      }
+      case "customer-kpis": {
+        const cs = await allRows(() =>
+          org1
+            .from("customers")
+            .select("id,status,created_at")
+            .eq("organization_id", ORG1_ID),
+        );
+
+        const cutoff = Date.now() - 30 * 86400000;
+
+        const activeIds = await allRows(() =>
+          org1
+            .from("sales_transactions")
+            .select("customer_id,total_amount,status,transaction_date")
+            .eq("organization_id", ORG1_ID)
+            .gte("transaction_date", new Date(cutoff).toISOString()),
+        );
+
+        const allTx = await allRows(() =>
+          org1
+            .from("sales_transactions")
+            .select("customer_id,total_amount,status")
+            .eq("organization_id", ORG1_ID),
+        );
+
+        const spend = allTx
+          .filter((t) => t.status === "completed")
+          .reduce((n, t) => n + number(t.total_amount), 0);
+
+        result = {
+          total: cs.length,
+          new_30d: cs.filter((c) => new Date(c.created_at).getTime() >= cutoff)
+            .length,
+          active_30d: new Set(
+            activeIds.map((t) => t.customer_id).filter(Boolean),
+          ).size,
+          avg_lifetime: cs.length ? spend / cs.length : 0,
+          vip: cs.filter((c) => c.status === "vip").length,
+        };
+        break;
+      }
+      default:
+        return send(res, 404, { error: "Unknown Organization 1 resource." });
+    }
+
+    res.setHeader("Cache-Control", "private, no-store");
+    return send(res, 200, result);
+  } catch (error) {
+    console.error("Organization 1 API error:", error);
+    return send(res, 500, {
+      error: error?.message || "Unable to retrieve Organization 1 data.",
+    });
+  }
+}
