@@ -594,6 +594,27 @@ async function reports(db) {
   };
 }
 
+async function dashboardTransactions(db, query) {
+  const buildQuery = () => {
+    let q = db
+      .from("sales_transactions")
+      .select("id,transaction_no,transaction_date,total_amount,status")
+      .eq("organization_id", ORG1_ID);
+
+    if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00`);
+    if (query.to) q = q.lt("transaction_date", `${query.to}T23:59:59.999`);
+
+    return q.order("transaction_date", { ascending: false });
+  };
+
+  const limit = query.limit ? Math.min(100, Math.max(1, Number(query.limit))) : null;
+  const list = limit
+    ? await rows(buildQuery().limit(limit))
+    : await allRows(buildQuery);
+
+  return { count: list.length, data: list };
+}
+
 async function overview(db) {
   const [
     organization,
@@ -602,6 +623,7 @@ async function overview(db) {
     inventoryRows,
     purchases,
     topProducts,
+    staffRows,
   ] = await Promise.all([
     rows(
       db
@@ -628,7 +650,7 @@ async function overview(db) {
     allRows(() =>
       db
         .from("inventory")
-        .select("current_stock,threshold")
+        .select("product_id,current_stock,threshold")
         .eq("organization_id", ORG1_ID),
     ),
     allRows(() =>
@@ -645,6 +667,12 @@ async function overview(db) {
         .order("revenue", { ascending: false })
         .limit(5),
     ),
+    allRows(() =>
+      db
+        .from("staff")
+        .select("id,status")
+        .eq("organization_id", ORG1_ID),
+    ),
   ]);
 
   const summary = summaryRows[0];
@@ -653,8 +681,18 @@ async function overview(db) {
   }
 
   const sum = (list, field) => list.reduce((n, r) => n + number(r[field]), 0);
+  const healthyUnits = inventoryRows
+    .filter((r) => number(r.current_stock) > number(r.threshold))
+    .reduce((n, r) => n + number(r.current_stock), 0);
+  const lowStockUnits = inventoryRows
+    .filter((r) => number(r.current_stock) > 0 && number(r.current_stock) <= number(r.threshold))
+    .reduce((n, r) => n + number(r.current_stock), 0);
+  const outOfStockProducts = new Set(
+    inventoryRows.filter((r) => number(r.current_stock) <= 0).map((r) => r.product_id),
+  ).size;
 
   return {
+    organizationId: ORG1_ID,
     organizationName: organization[0]?.org_name || "P Retail Co. - Electronics",
     currency: organization[0]?.currency_code || "PHP",
     salesAmount: number(summary.total_revenue ?? sum(sales, "sales_amount")),
@@ -666,13 +704,15 @@ async function overview(db) {
     salesLines: sales.length,
     productsCount: number(summary.product_count),
     customersCount: number(summary.customer_count),
+    staffCount: staffRows.length,
     inventoryUnits: number(
       summary.inventory_units ?? sum(inventoryRows, "current_stock"),
     ),
+    healthyUnits,
+    lowStockUnits,
     inventoryValue: number(summary.inventory_value),
     lowStock: number(summary.low_stock_count),
-    outOfStock: inventoryRows.filter((r) => number(r.current_stock) <= 0)
-      .length,
+    outOfStock: outOfStockProducts,
     purchaseAmount: number(
       summary.purchase_spend ?? sum(purchases, "line_total"),
     ),
@@ -715,6 +755,9 @@ export default async function handler(req, res) {
         break;
       case "transactions":
         result = await transactions(org1, q);
+        break;
+      case "dashboard-transactions":
+        result = await dashboardTransactions(org1, q);
         break;
       case "customers":
         result = await customers(org1, q);
