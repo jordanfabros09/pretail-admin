@@ -1,10 +1,11 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Eye, Package } from "lucide-react";
 import PageHeader from "../components/ui/PageHeader";
 import DataTable from "../components/ui/DataTable";
 import Pagination from "../components/ui/Pagination";
 import FilterBar from "../components/ui/FilterBar";
-import { ProductStatusBadge } from "../components/ui/Badges";
+import { ActiveBadge, StockBadge } from "../components/ui/Badges";
 import { Field, Select } from "../components/ui/Field";
 import { EmptyState } from "../components/ui/States";
 import ProductDetailModal from "../components/ProductDetailModal";
@@ -15,12 +16,30 @@ import { org1Api } from "../lib/org1Api";
 import { formatDate, money, num } from "../lib/format";
 
 const PAGE = 10;
+const STOCK_FILTERS = ["in_stock", "low_stock", "out_of_stock"];
+
+const SUMMARY_TILES = [
+  { key: "all", label: "All products", field: "total", dot: "#6b7280" },
+  { key: "in_stock", label: "In stock", field: "in_stock", dot: "#18845b" },
+  { key: "low_stock", label: "Low stock", field: "low_stock", dot: "#b76a13" },
+  {
+    key: "out_of_stock",
+    label: "Out of stock",
+    field: "out_of_stock",
+    dot: "#c53d4d",
+  },
+];
 
 export default function Products() {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [org, setOrg] = useState("all");
-  const [stock, setStock] = useState("all");
+  // A link such as /products?stock=low_stock opens the page already filtered.
+  const [searchParams] = useSearchParams();
+  const initialStock = searchParams.get("stock");
+  const [stock, setStock] = useState(
+    STOCK_FILTERS.includes(initialStock) ? initialStock : "all",
+  );
   const [lifecycle, setLifecycle] = useState("active");
   const [page, setPage] = useState(1);
   const [viewProduct, setViewProduct] = useState(null);
@@ -91,12 +110,17 @@ export default function Products() {
     {
       key: "stock_quantity",
       header: "Stock",
-      render: (p) => num(p.stock_quantity),
+      render: (p) => (
+        <div className="flex items-center gap-2">
+          <span>{num(p.stock_quantity)}</span>
+          {p.is_active && <StockBadge status={p.stock_status} />}
+        </div>
+      ),
     },
     {
       key: "status",
       header: "Status",
-      render: (p) => <ProductStatusBadge product={p} />,
+      render: (p) => <ActiveBadge active={p.is_active} />,
     },
     {
       key: "created_at",
@@ -126,6 +150,46 @@ export default function Products() {
         description="View Organization 1 product catalog, pricing, availability, and lifecycle status."
       />
 
+      <div
+        className="grid grid-cols-2 gap-2 lg:grid-cols-4"
+        role="group"
+        aria-label="Filter products by stock status"
+      >
+        {SUMMARY_TILES.map((tile) => {
+          const selected =
+            stock === tile.key || (tile.key === "all" && stock === "all");
+          const count = list.data?.summary?.[tile.field];
+          return (
+            <button
+              key={tile.key}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => change(setStock)(tile.key)}
+              className={`flex flex-col gap-1 rounded-card border bg-white p-3 text-left transition-colors hover:bg-surface focus-visible:outline-brand ${
+                selected ? "border-brand ring-1 ring-brand" : "border-line"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 rounded-full"
+                  style={{ backgroundColor: tile.dot }}
+                />
+                {tile.label}
+              </span>
+              <span className="text-[20px] leading-none text-ink">
+                {list.loading && count === undefined ? "…" : num(count ?? 0)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="-mt-2 text-[11px] text-ink-muted">
+        Counts are products, based on total stock across warehouses compared
+        with the highest low-stock threshold. Open a product to see each
+        warehouse. Other organizations will appear here once connected.
+      </p>
+
       <FilterBar
         search={search}
         onSearch={change(setSearch)}
@@ -148,7 +212,7 @@ export default function Products() {
             onChange: change(setOrg),
             options: [
               ["all", "All organizations"],
-              ...((orgs.data?.data ?? [])).map((o) => [o.id, o.name]),
+              ...(orgs.data?.data ?? []).map((o) => [o.id, o.name]),
             ],
           },
           {
