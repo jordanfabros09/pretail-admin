@@ -105,7 +105,7 @@ async function products(db, query) {
   const list = await allRows(buildProducts);
   const ids = list.map((p) => p.id);
 
-  const [dimensions, stockRows] = await Promise.all([
+  const [dimensions, stockRows, warehouseRows] = await Promise.all([
     ids.length
       ? allRows(() =>
           db
@@ -119,9 +119,19 @@ async function products(db, query) {
       ? allRows(() =>
           db
             .from("inventory")
-            .select("product_id,current_stock,threshold,last_updated_at")
+            .select(
+              "product_id,warehouse_id,current_stock,threshold,last_updated_at",
+            )
             .eq("organization_id", ORG1_ID)
             .in("product_id", ids),
+        )
+      : [],
+    ids.length
+      ? allRows(() =>
+          db
+            .from("warehouses")
+            .select("id,warehouse_name")
+            .eq("organization_id", ORG1_ID),
         )
       : [],
   ]);
@@ -130,8 +140,29 @@ async function products(db, query) {
   const stockMap = new Map();
   const thresholdMap = new Map();
   const updatedMap = new Map();
+  const warehouseNames = new Map(
+    warehouseRows.map((w) => [w.id, w.warehouse_name]),
+  );
+  const warehouseStockMap = new Map();
 
   for (const item of stockRows) {
+    const rowStock = number(item.current_stock);
+    const rowThreshold = number(item.threshold);
+    const perProduct = warehouseStockMap.get(item.product_id) || [];
+    perProduct.push({
+      warehouse_id: item.warehouse_id,
+      warehouse_name: warehouseNames.get(item.warehouse_id) || "Warehouse",
+      current_stock: rowStock,
+      threshold: rowThreshold,
+      stock_status:
+        rowStock <= 0
+          ? "out_of_stock"
+          : rowStock <= rowThreshold
+            ? "low_stock"
+            : "in_stock",
+    });
+    warehouseStockMap.set(item.product_id, perProduct);
+
     stockMap.set(
       item.product_id,
       (stockMap.get(item.product_id) || 0) + number(item.current_stock),
@@ -173,12 +204,25 @@ async function products(db, query) {
             : "in_stock",
       is_active: p.status === "active",
       last_movement_at: updatedMap.get(p.id) || p.updated_at,
+      warehouse_stock: (warehouseStockMap.get(p.id) || []).sort((a, b) =>
+        a.warehouse_name.localeCompare(b.warehouse_name),
+      ),
     };
   });
 
   if (query.category && query.category !== "all") {
     result = result.filter((p) => p.category_name === query.category);
   }
+
+  // Summary counts ignore the stock filter, so the tiles stay stable while the
+  // person filters by one status. They follow the search, category and lifecycle.
+  const summary = {
+    total: result.length,
+    in_stock: result.filter((p) => p.stock_status === "in_stock").length,
+    low_stock: result.filter((p) => p.stock_status === "low_stock").length,
+    out_of_stock: result.filter((p) => p.stock_status === "out_of_stock")
+      .length,
+  };
 
   if (query.stock && query.stock !== "all") {
     result = result.filter((p) => p.stock_status === query.stock);
@@ -189,6 +233,7 @@ async function products(db, query) {
   return {
     count,
     data: result.slice((page - 1) * limit, page * limit),
+    summary,
   };
 }
 
@@ -627,7 +672,9 @@ async function staff(db, query) {
       .filter(Boolean)
       .join(" ")
       .trim();
-    const fullName = String(person.full_name || firstLast || person.name || "").trim();
+    const fullName = String(
+      person.full_name || firstLast || person.name || "",
+    ).trim();
     const status = String(
       person.status || (person.is_active === false ? "inactive" : "active"),
     ).toLowerCase();
@@ -658,7 +705,9 @@ async function staff(db, query) {
     inactive: list.filter((person) => !person.is_active).length,
     managers: list.filter((person) => /manager/i.test(person.role)).length,
     staff: list.filter((person) => !/manager/i.test(person.role)).length,
-    roles: [...new Set(list.map((person) => person.role).filter(Boolean))].sort(),
+    roles: [
+      ...new Set(list.map((person) => person.role).filter(Boolean)),
+    ].sort(),
   };
 
   const search = safeSearch(query.search).toLowerCase();
@@ -701,7 +750,9 @@ async function dashboardTransactions(db, query) {
     return q.order("transaction_date", { ascending: false });
   };
 
-  const limit = query.limit ? Math.min(100, Math.max(1, Number(query.limit))) : null;
+  const limit = query.limit
+    ? Math.min(100, Math.max(1, Number(query.limit)))
+    : null;
   const list = limit
     ? await rows(buildQuery().limit(limit))
     : await allRows(buildQuery);
@@ -762,10 +813,7 @@ async function overview(db) {
         .limit(5),
     ),
     allRows(() =>
-      db
-        .from("staff")
-        .select("id,status")
-        .eq("organization_id", ORG1_ID),
+      db.from("staff").select("id,status").eq("organization_id", ORG1_ID),
     ),
   ]);
 
@@ -779,10 +827,16 @@ async function overview(db) {
     .filter((r) => number(r.current_stock) > number(r.threshold))
     .reduce((n, r) => n + number(r.current_stock), 0);
   const lowStockUnits = inventoryRows
-    .filter((r) => number(r.current_stock) > 0 && number(r.current_stock) <= number(r.threshold))
+    .filter(
+      (r) =>
+        number(r.current_stock) > 0 &&
+        number(r.current_stock) <= number(r.threshold),
+    )
     .reduce((n, r) => n + number(r.current_stock), 0);
   const outOfStockProducts = new Set(
-    inventoryRows.filter((r) => number(r.current_stock) <= 0).map((r) => r.product_id),
+    inventoryRows
+      .filter((r) => number(r.current_stock) <= 0)
+      .map((r) => r.product_id),
   ).size;
 
   return {
