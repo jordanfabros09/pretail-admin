@@ -11,7 +11,7 @@ import { EmptyState, Spinner } from '../components/ui/States'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
 import { cleanSearch } from '../lib/db'
-import { org1Api } from '../lib/org1Api'
+import { companyOrgApi } from '../lib/companyOrgApi'
 import { formatShortDateTime, num } from '../lib/format'
 
 const PAGE = 10
@@ -35,18 +35,20 @@ export default function Inventory() {
   const [page, setPage] = useState(1)
   const q = useDebounce(cleanSearch(search))
 
-  const orgs = useQuery(() => org1Api('organizations'), [])
+  const orgs = useQuery(() => companyOrgApi('organizations'), [])
   const kpi = useQuery(async () => {
-    const s = await org1Api('summary')
+    const s = await companyOrgApi('summary', { organizationId: org })
     const units = s.inventory.units
     return { inventory_units: units, products: s.products_count || 0, healthy_units: s.inventory.healthy_units, low_stock_units: s.inventory.low_stock_units, low_stock_products: s.inventory.low_stock, out_of_stock_products: s.inventory.out_of_stock }
   }, [org])
   const health = useQuery(async () => {
-    const s = await org1Api('summary')
-    const units = s.inventory.units
-    return [{ organization_id: s.organization_id, organization_name: 'P Retail Co. - Electronics', healthy_pct: units ? (s.inventory.healthy_units / units) * 100 : 0 }]
-  }, [])
-  const list = useQuery(() => org1Api('inventory', { page, limit: PAGE, search: q, stock: stock === 'all' ? '' : stock }), [q, stock, page])
+    const rows = await companyOrgApi('organization-performance', { organizationId: org })
+    return rows.map((row) => ({
+      ...row,
+      healthy_pct: row.inventory_units ? (row.healthy_units / row.inventory_units) * 100 : 0,
+    }))
+  }, [org])
+  const list = useQuery(() => companyOrgApi('inventory', { organizationId: org, page, limit: PAGE, search: q, stock: stock === 'all' ? '' : stock }), [q, stock, page, org])
 
   const change = (setter) => (v) => { setter(v); setPage(1) }
   const hasFilters = Boolean(search || org !== 'all' || stock !== 'all')
@@ -66,7 +68,7 @@ export default function Inventory() {
   return (
     <>
       <PageHeader crumb="Operations / Inventory" title="Inventory control"
-        description="Monitor Organization 1 stock positions, thresholds, and warehouse inventory." />
+        description="Monitor stock positions, reorder thresholds, and inventory across connected organizations." />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Total units" icon={Layers} tone="blue" loading={kpi.loading} value={num(units)} sub={`Across ${num(k?.products)} products`} />
@@ -84,7 +86,7 @@ export default function Inventory() {
         ]} />
 
       <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload}
-        empty={<EmptyState icon={Boxes} title={hasFilters ? 'No products match your filters' : 'No inventory yet'} message="Inventory records from Organization 1 will appear here." />}
+        empty={<EmptyState icon={Boxes} title={hasFilters ? 'No products match your filters' : 'No inventory yet'} message="Inventory records from connected organizations will appear here." />}
         footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count ?? 0} onPage={setPage} />} />
 
       <Card className="flex max-w-xl flex-col gap-4 p-[18px]">

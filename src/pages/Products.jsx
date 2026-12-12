@@ -12,7 +12,7 @@ import ProductDetailModal from "../components/ProductDetailModal";
 import useQuery from "../hooks/useQuery";
 import useDebounce from "../hooks/useDebounce";
 import { cleanSearch } from "../lib/db";
-import { org1Api } from "../lib/org1Api";
+import { companyOrgApi } from "../lib/companyOrgApi";
 import { formatDate, money, num } from "../lib/format";
 
 const PAGE = 10;
@@ -45,8 +45,8 @@ export default function Products() {
   const [viewProduct, setViewProduct] = useState(null);
   const q = useDebounce(cleanSearch(search));
 
-  const orgs = useQuery(() => org1Api("organizations"), []);
-  const cats = useQuery(async () => org1Api("categories"), []);
+  const orgs = useQuery(() => companyOrgApi("organizations"), []);
+  const cats = useQuery(async () => companyOrgApi("categories"), []);
   const categoryNames = [
     ...new Set(
       (Array.isArray(cats.data) ? cats.data : [])
@@ -57,7 +57,8 @@ export default function Products() {
 
   const list = useQuery(
     () =>
-      org1Api("products", {
+      companyOrgApi("products", {
+        organizationId: org,
         page,
         limit: PAGE,
         search: q,
@@ -65,7 +66,7 @@ export default function Products() {
         stock: stock === "all" ? "" : stock,
         lifecycle,
       }),
-    [q, category, stock, lifecycle, page],
+    [q, category, stock, lifecycle, page, org],
   );
 
   const reset = () => {
@@ -147,7 +148,7 @@ export default function Products() {
       <PageHeader
         crumb="Catalog / Products"
         title="Product management"
-        description="View Organization 1 product catalog, pricing, availability, and lifecycle status."
+        description="View product catalogs, pricing, availability, and lifecycle status across connected organizations."
       />
 
       <div
@@ -185,9 +186,7 @@ export default function Products() {
         })}
       </div>
       <p className="-mt-2 text-[11px] text-ink-muted">
-        Counts are products, based on total stock across warehouses compared
-        with the highest low-stock threshold. Open a product to see each
-        warehouse. Other organizations will appear here once connected.
+        Counts are products, based on current stock and each product’s reorder threshold. Inventory is read from each connected organization database.
       </p>
 
       <FilterBar
@@ -263,7 +262,7 @@ export default function Products() {
             message={
               lifecycle === "inactive"
                 ? "Products marked inactive will be listed here."
-                : "Products synchronized from Organization 1 will appear here."
+                : "Products from connected organizations will appear here."
             }
           />
         }

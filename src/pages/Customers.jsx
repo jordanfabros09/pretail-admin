@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/Toast'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
 import { cleanSearch } from '../lib/db'
-import { org1Api } from '../lib/org1Api'
+import { companyOrgApi } from '../lib/companyOrgApi'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatDate, formatShortDateTime, money, num } from '../lib/format'
 
@@ -43,9 +43,9 @@ export default function Customers() {
   const [selected, setSelected] = useState(null)
   const q = useDebounce(cleanSearch(search))
 
-  const orgs = useQuery(() => org1Api('organizations'), [])
-  const kpi = useQuery(() => org1Api('customer-kpis'), [])
-  const list = useQuery(() => org1Api('customers', { page, limit: PAGE, search: q, status, range, sort }), [q, status, range, sort, page])
+  const orgs = useQuery(() => companyOrgApi('organizations'), [])
+  const kpi = useQuery(() => companyOrgApi('customer-kpis', { organizationId: org }), [org])
+  const list = useQuery(() => companyOrgApi('customers', { organizationId: org, page, limit: PAGE, search: q, status, range, sort }), [q, status, range, sort, page, org])
 
   const change = (setter) => (v) => { setter(v); setPage(1) }
   const hasFilters = Boolean(search || org !== 'all' || status !== 'all' || range !== 'any' || sort !== 'recent')
@@ -54,7 +54,7 @@ export default function Customers() {
 
   const exportCsv = async () => {
     try {
-      const response = await org1Api('customers', { page: 1, limit: 5000, search: q, status, range, sort })
+      const response = await companyOrgApi('customers', { organizationId: org, page: 1, limit: 5000, search: q, status, range, sort })
       const rows = response.data
       downloadCsv(`customers-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows, [
         { header: 'Customer ID', value: (r) => r.customer_code }, { header: 'Name', value: (r) => r.full_name }, { header: 'Email', value: (r) => r.email },
@@ -79,7 +79,7 @@ export default function Customers() {
 
   return (
     <>
-      <PageHeader crumb="CRM / Customers" title="Customer directory" description="Review Organization 1 customer profiles, purchase activity, lifetime value, and account standing."
+      <PageHeader crumb="CRM / Customers" title="Customer directory" description="Review customer profiles, purchase activity, lifetime value, and account standing across connected organizations."
         actions={<Button icon={Download} onClick={exportCsv}>Export customers</Button>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -100,7 +100,7 @@ export default function Customers() {
           <option value="recent">Most recent purchase</option><option value="spend">Highest spending</option><option value="name">Name</option></Select></Field></div>} />
 
       <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload} onRowClick={setSelected}
-        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No customers match your filters' : 'No customers yet'} message="Customer records synchronized from Organization 1 appear here." />}
+        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No customers match your filters' : 'No customers yet'} message="Customer records synchronized from connected organizations appear here." />}
         footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count ?? 0} onPage={setPage} />} />
 
       {selected && (

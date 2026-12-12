@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/Toast'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
 import { cleanSearch } from '../lib/db'
-import { org1Api } from '../lib/org1Api'
+import { companyOrgApi } from '../lib/companyOrgApi'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatShortDateTime, money, num, PAYMENT_LABELS, paymentText } from '../lib/format'
 
@@ -45,8 +45,8 @@ export default function Transactions() {
   const q = useDebounce(cleanSearch(search))
   const validRange = /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to
 
-  const kpi = useQuery(() => validRange ? org1Api('transaction-kpis', { from, to }) : null, [from, to])
-  const list = useQuery(() => validRange ? org1Api('transactions', { page, limit: PAGE, search: q, from, to, status, method }) : { data: [], count: 0 }, [q, from, to, status, method, page, validRange])
+  const kpi = useQuery(() => validRange ? companyOrgApi('transaction-kpis', { from, to }) : null, [from, to])
+  const list = useQuery(() => validRange ? companyOrgApi('transactions', { page, limit: PAGE, search: q, from, to, status, method }) : { data: [], count: 0 }, [q, from, to, status, method, page, validRange])
 
   const change = (setter) => (v) => { setter(v); setPage(1) }
   const hasFilters = Boolean(search || status !== 'all' || method !== 'all' || from !== daysAgo(29) || to !== iso(new Date()))
@@ -55,7 +55,7 @@ export default function Transactions() {
 
   const exportCsv = async () => {
     try {
-      const response = await org1Api('transactions', { page: 1, limit: 5000, search: q, from, to, status, method })
+      const response = await companyOrgApi('transactions', { page: 1, limit: 5000, search: q, from, to, status, method })
       const rows = response.data
       downloadCsv(`transactions-${from}-to-${to}.csv`, toCsv(rows, [
         { header: 'Transaction ID', value: (r) => r.txn_code }, { header: 'Date', value: (r) => r.occurred_at }, { header: 'Customer', value: (r) => r.customer_name },
@@ -81,7 +81,7 @@ export default function Transactions() {
 
   return (
     <>
-      <PageHeader crumb="Finance / Transactions" title="Transaction monitoring" description="Monitor Organization 1 payment activity, products, and settlement states."
+      <PageHeader crumb="Finance / Transactions" title="Transaction monitoring" description="Monitor sales, products, payment methods, and settlement states across connected organizations."
         actions={<Button icon={Download} onClick={exportCsv} disabled={!validRange}>Export</Button>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

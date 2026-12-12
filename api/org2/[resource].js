@@ -1,0 +1,493 @@
+import { createClient } from '@supabase/supabase-js';
+
+// Organization 2 is the independently hosted P Retail Clothing operational database.
+// The organization is resolved by its exact identity, while the central Super Admin
+// database supplies the canonical organization UUID used by the portal.
+const CLOTHING_ORG_NAME = 'P Retail Clothing';
+const CENTRAL_SHORT_CODE = 'CL';
+const PAGE_SIZE = 1000;
+const clientOptions = { auth: { persistSession: false, autoRefreshToken: false } };
+const number = (value) => Number(value ?? 0);
+const withoutRemoteOrg = (row) => { const { org_id: _remoteOrgId, ...safe } = row || {}; return safe; };
+const text = (value) => String(value ?? '').trim();
+const safeSearch = (value) => text(value).replace(/[%,()*\\]/g, ' ').replace(/\s+/g, ' ').slice(0, 100);
+const send = (res, status, body) => res.status(status).json(body);
+
+function clients() {
+  const mainUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const mainKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const clothingUrl = process.env.ORG2_SUPABASE_URL;
+  const clothingKey = process.env.ORG2_SUPABASE_SERVICE_ROLE_KEY;
+  if (!mainUrl || !mainKey || !clothingUrl || !clothingKey) {
+    throw new Error('Clothing data connection is not configured. Add ORG2_SUPABASE_URL and ORG2_SUPABASE_SERVICE_ROLE_KEY to the Super Admin server environment.');
+  }
+  return {
+    main: createClient(mainUrl, mainKey, clientOptions),
+    clothing: createClient(clothingUrl, clothingKey, clientOptions),
+  };
+}
+
+async function authorize(req, main) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!token) return false;
+  const { data: { user }, error } = await main.auth.getUser(token);
+  if (error || !user) return false;
+  const [profileResult, roleResult] = await Promise.all([
+    main.from('profiles').select('id,is_active').eq('id', user.id).maybeSingle(),
+    main.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
+  ]);
+  return !profileResult.error && !roleResult.error && profileResult.data?.is_active === true && roleResult.data?.role === 'super_admin';
+}
+
+async function rows(query) {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+async function allRows(makeQuery, pageSize = PAGE_SIZE) {
+  const output = [];
+  for (let start = 0; ; start += pageSize) {
+    const batch = await rows(makeQuery().range(start, start + pageSize - 1));
+    output.push(...batch);
+    if (batch.length < pageSize) return output;
+  }
+}
+
+async function allByChunks(ids, makeQuery, chunkSize = 100) {
+  const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+  const output = [];
+  for (let start = 0; start < uniqueIds.length; start += chunkSize) {
+    const chunk = uniqueIds.slice(start, start + chunkSize);
+    output.push(...await allRows(() => makeQuery(chunk)));
+  }
+  return output;
+}
+
+async function resolveScope(main, clothing) {
+  const [centralRows, remoteOrg] = await Promise.all([
+    rows(main.from('organizations').select('id,short_code,name,description,is_active').eq('short_code', CENTRAL_SHORT_CODE).limit(1)),
+    clothing.from('organizations').select('org_id,org_name,org_type,status').ilike('org_name', CLOTHING_ORG_NAME).maybeSingle(),
+  ]);
+  if (remoteOrg.error) throw new Error(`Unable to resolve P Retail Clothing organization: ${remoteOrg.error.message}`);
+  const central = centralRows[0];
+  if (!central) throw new Error('The Clothing organization (short code CL) is missing from the Super Admin organization directory.');
+  if (central.is_active === false) throw new Error('The Clothing organization is inactive in the Super Admin directory.');
+  if (!remoteOrg.data) throw new Error(`No organization named "${CLOTHING_ORG_NAME}" was found in the connected Clothing database.`);
+  if (remoteOrg.data.status && String(remoteOrg.data.status).toLowerCase() !== 'active') {
+    throw new Error('The P Retail Clothing operational organization is not active.');
+  }
+  return {
+    centralId: central.id,
+    centralName: central.name || 'Clothing',
+    remoteId: remoteOrg.data.org_id,
+    remoteName: remoteOrg.data.org_name || CLOTHING_ORG_NAME,
+    currency: 'PHP',
+  };
+}
+
+function paginate(list, query, maxLimit = 100) {
+  const page = Math.max(1, Number(query.page || 1));
+  const limit = Math.min(maxLimit, Math.max(1, Number(query.limit || 10)));
+  return { count: list.length, data: list.slice((page - 1) * limit, page * limit) };
+}
+
+async function catalog(db, scope) {
+  const [products, categories, suppliers] = await Promise.all([
+    allRows(() => db.from('products').select('*').eq('org_id', scope.remoteId).order('created_at', { ascending: false })),
+    allRows(() => db.from('categories').select('*').eq('org_id', scope.remoteId)),
+    allRows(() => db.from('suppliers').select('*').eq('org_id', scope.remoteId)),
+  ]);
+  const productIds = products.map((p) => p.product_id).filter(Boolean);
+  const inventoryRows = await allByChunks(productIds, (ids) => db.from('inventory').select('*').in('product_id', ids));
+  const categoryMap = new Map(categories.map((c) => [c.category_id, c]));
+  const supplierMap = new Map(suppliers.map((s) => [s.supplier_id, s]));
+  const stockMap = new Map();
+  for (const item of inventoryRows) {
+    const prior = stockMap.get(item.product_id) || { stock: 0, threshold: 0, updatedAt: null };
+    prior.stock += number(item.current_stock);
+    prior.threshold = Math.max(prior.threshold, number(item.reorder_level ?? item.threshold));
+    if (!prior.updatedAt || String(item.updated_at || item.last_updated_at || '') > String(prior.updatedAt)) prior.updatedAt = item.updated_at || item.last_updated_at || null;
+    stockMap.set(item.product_id, prior);
+  }
+  const normalized = products.map((p) => {
+    const stock = stockMap.get(p.product_id) || { stock: 0, threshold: number(p.reorder_level), updatedAt: p.updated_at || p.created_at };
+    const status = String(p.status || 'active').toLowerCase();
+    return {
+      ...withoutRemoteOrg(p),
+      id: p.product_id,
+      product_code: p.sku,
+      name: p.product_name,
+      price: number(p.selling_price),
+      cost_price: number(p.cost_price),
+      organization_id: scope.centralId,
+      organization_name: scope.centralName,
+      category_name: categoryMap.get(p.category_id)?.category_name || null,
+      supplier_name: supplierMap.get(p.supplier_id)?.supplier_name || null,
+      stock_quantity: stock.stock,
+      reorder_threshold: stock.threshold,
+      stock_status: stock.stock <= 0 ? 'out_of_stock' : stock.stock <= stock.threshold ? 'low_stock' : 'in_stock',
+      is_active: status === 'active',
+      last_movement_at: stock.updatedAt,
+    };
+  });
+  return { products: normalized, categories, suppliers, inventoryRows, productRows: products };
+}
+
+async function transactionsData(db, scope, catalogData) {
+  const txRows = await allRows(() => db.from('transactions').select('*').eq('org_id', scope.remoteId).order('txn_datetime', { ascending: false }));
+  const txnIds = txRows.map((t) => t.transaction_id).filter(Boolean);
+  const customerIds = [...new Set(txRows.map((t) => t.customer_id).filter(Boolean))];
+  const [itemRows, paymentRows, customerRows, staffRows] = await Promise.all([
+    allByChunks(txnIds, (ids) => db.from('transaction_items').select('*').in('transaction_id', ids)),
+    allByChunks(txnIds, (ids) => db.from('payments').select('*').in('transaction_id', ids)),
+    allByChunks(customerIds, (ids) => db.from('customers').select('customer_id,full_name,email,phone').eq('org_id', scope.remoteId).in('customer_id', ids)),
+    allRows(() => db.from('user_staff').select('user_id,full_name,email,roles(role_name)').eq('org_id', scope.remoteId)),
+  ]);
+  const productMap = new Map(catalogData.productRows.map((p) => [p.product_id, p]));
+  const customerMap = new Map(customerRows.map((c) => [c.customer_id, c]));
+  const staffMap = new Map(staffRows.map((s) => [s.user_id, s]));
+  const normalizedItems = itemRows.map((item) => ({
+    ...item,
+    id: item.txn_item_id,
+    line_total: number(item.subtotal),
+    product_name: productMap.get(item.product_id)?.product_name || 'Unknown product',
+    sku: productMap.get(item.product_id)?.sku || '',
+  }));
+  const list = txRows.map((t) => {
+    const customer = customerMap.get(t.customer_id);
+    const staff = staffMap.get(t.user_id);
+    const items = normalizedItems.filter((i) => i.transaction_id === t.transaction_id);
+    const payments = paymentRows.filter((p) => p.transaction_id === t.transaction_id);
+    const payment = payments[0] || {};
+    const transactionNo = t.reference_number || `CL-${String(t.transaction_id || '').slice(0, 8).toUpperCase()}`;
+    return {
+      ...withoutRemoteOrg(t),
+      id: t.transaction_id,
+      txn_code: transactionNo,
+      transaction_no: transactionNo,
+      transaction_date: t.txn_datetime,
+      occurred_at: t.txn_datetime,
+      organization_id: scope.centralId,
+      organization_name: scope.centralName,
+      customer_name: customer?.full_name || 'Walk-in customer',
+      customer_email: customer?.email || '',
+      staff_name: staff?.full_name || '—',
+      item_count: items.length,
+      first_product: items[0]?.product_name || '—',
+      total: number(t.total_amount),
+      total_amount: number(t.total_amount),
+      subtotal: number(t.subtotal),
+      discount: number(t.discount),
+      payment_method: payment.payment_method || '—',
+      payment_status: payment.payment_status || (String(t.status).toLowerCase() === 'completed' ? 'paid' : 'pending'),
+      payments,
+      items,
+    };
+  });
+  return { transactions: list, transactionItems: normalizedItems, payments: paymentRows, customers: customerRows, staff: staffRows };
+}
+
+async function products(db, scope, query) {
+  const data = await catalog(db, scope);
+  let list = data.products;
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) list = list.filter((p) => `${p.name} ${p.sku} ${p.product_code}`.toLowerCase().includes(search));
+  if (query.category && query.category !== 'all') list = list.filter((p) => p.category_name === query.category || p.category_id === query.category);
+  if (query.lifecycle === 'active') list = list.filter((p) => p.is_active);
+  if (query.lifecycle === 'inactive') list = list.filter((p) => !p.is_active);
+  const summary = {
+    total: list.length,
+    in_stock: list.filter((p) => p.stock_status === 'in_stock').length,
+    low_stock: list.filter((p) => p.stock_status === 'low_stock').length,
+    out_of_stock: list.filter((p) => p.stock_status === 'out_of_stock').length,
+  };
+  if (query.stock && query.stock !== 'all') list = list.filter((p) => p.stock_status === query.stock);
+  const page = paginate(list, query, 100);
+  return { ...page, summary };
+}
+
+async function inventory(db, scope, query) {
+  const data = await catalog(db, scope);
+  let list = data.products.filter((p) => data.inventoryRows.some((i) => i.product_id === p.product_id));
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) list = list.filter((p) => `${p.name} ${p.sku}`.toLowerCase().includes(search));
+  if (query.stock && query.stock !== 'all') list = list.filter((p) => p.stock_status === query.stock);
+  const page = paginate(list, query, 100);
+  return { ...page, summary: { total: list.length, units: list.reduce((sum, p) => sum + p.stock_quantity, 0) } };
+}
+
+async function categories(db, scope) {
+  const raw = await allRows(() => db.from('categories').select('*').eq('org_id', scope.remoteId).order('category_name'));
+  return raw.map((c) => ({ ...withoutRemoteOrg(c), id: c.category_id, name: c.category_name, organization_id: scope.centralId, organization_name: scope.centralName }));
+}
+
+async function staff(db, scope, query) {
+  let list = await allRows(() => db.from('user_staff').select('user_id,org_id,full_name,email,account_status,roles(role_name,permission_level)').eq('org_id', scope.remoteId));
+  list = list.map((s) => ({
+    id: s.user_id,
+    user_id: s.user_id,
+    staff_code: '',
+    full_name: s.full_name || 'Unnamed staff member',
+    email: s.email || '',
+    role: s.roles?.role_name || 'Staff',
+    status: s.account_status || 'inactive',
+    is_active: String(s.account_status).toLowerCase() === 'active',
+    organization_id: scope.centralId,
+    organization_name: scope.centralName,
+    last_login_at: null,
+  }));
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) list = list.filter((s) => `${s.full_name} ${s.email} ${s.role}`.toLowerCase().includes(search));
+  if (query.status && query.status !== 'all') list = list.filter((s) => query.status === 'active' ? s.is_active : !s.is_active);
+  if (query.role && query.role !== 'all') list = list.filter((s) => s.role === query.role);
+  list.sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const summary = { total: list.length, active: list.filter((s) => s.is_active).length, inactive: list.filter((s) => !s.is_active).length, managers: list.filter((s) => /admin|manager/i.test(s.role)).length, staff: list.filter((s) => !/admin|manager/i.test(s.role)).length, roles: [...new Set(list.map((s) => s.role))].sort() };
+  return { ...paginate(list, query, 100), summary };
+}
+
+async function customers(db, scope, query, txList) {
+  const raw = await allRows(() => db.from('customers').select('*').eq('org_id', scope.remoteId).order('registration_date', { ascending: false }));
+  const list = raw.map((c) => {
+    const own = txList.filter((t) => t.customer_id === c.customer_id);
+    const completed = own.filter((t) => String(t.status).toLowerCase() === 'completed');
+    const last = completed.slice().sort((a, b) => String(b.txn_datetime || '').localeCompare(String(a.txn_datetime || '')))[0];
+    const segment = String(c.segment || 'regular').toLowerCase();
+    return {
+      ...withoutRemoteOrg(c),
+      id: c.customer_id,
+      customer_code: c.customer_id,
+      full_name: c.full_name || 'Unnamed customer',
+      status: ['inactive', 'disabled'].includes(String(c.status || '').toLowerCase()) ? 'inactive' : segment === 'vip' ? 'vip' : 'active',
+      purchases: completed.length,
+      total_spent: completed.reduce((sum, t) => sum + number(t.total_amount), 0),
+      last_txn_at: last?.txn_datetime || null,
+      last_txn_total: number(last?.total_amount),
+      created_at: c.registration_date || c.created_at || null,
+      organization_id: scope.centralId,
+      organization_name: scope.centralName,
+      org_ids: [scope.centralId],
+      org_names: [scope.centralName],
+    };
+  });
+  const search = safeSearch(query.search).toLowerCase();
+  let filtered = list.filter((c) => !search || `${c.customer_code} ${c.full_name} ${c.email || ''} ${c.phone || ''}`.toLowerCase().includes(search));
+  if (query.status && query.status !== 'all') filtered = filtered.filter((c) => c.status === query.status);
+  if (query.range && query.range !== 'any') {
+    const cutoff = Date.now() - Number(query.range) * 86400000;
+    filtered = filtered.filter((c) => c.last_txn_at && new Date(c.last_txn_at).getTime() >= cutoff);
+  }
+  if (query.sort === 'spend') filtered.sort((a, b) => b.total_spent - a.total_spent);
+  else if (query.sort === 'name') filtered.sort((a, b) => a.full_name.localeCompare(b.full_name));
+  else filtered.sort((a, b) => String(b.last_txn_at || '').localeCompare(String(a.last_txn_at || '')));
+  return paginate(filtered, query, 100);
+}
+
+async function suppliers(db, scope, query) {
+  const [list, orders] = await Promise.all([
+    allRows(() => db.from('suppliers').select('*').eq('org_id', scope.remoteId).order('supplier_name')),
+    allRows(() => db.from('purchase_orders').select('purchase_id,supplier_id,status,total_cost').eq('org_id', scope.remoteId)),
+  ]);
+  let normalized = list.map((s) => {
+    const own = orders.filter((o) => o.supplier_id === s.supplier_id);
+    return { ...withoutRemoteOrg(s), id: s.supplier_id, supplier_code: s.supplier_id, organization_id: scope.centralId, organization_name: scope.centralName,
+      purchase_order_count: own.length, purchase_amount: own.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + number(o.total_cost), 0) };
+  });
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) normalized = normalized.filter((s) => `${s.supplier_name} ${s.contact_person || ''} ${s.email || ''} ${s.phone || ''}`.toLowerCase().includes(search));
+  return paginate(normalized, query, 100);
+}
+
+async function purchases(db, scope, query, catalogData) {
+  const orders = await allRows(() => db.from('purchase_orders').select('*').eq('org_id', scope.remoteId).order('purchase_date', { ascending: false }));
+  const orderIds = orders.map((o) => o.purchase_id).filter(Boolean);
+  const items = await allByChunks(orderIds, (ids) => db.from('purchase_items').select('*').in('purchase_id', ids));
+  const suppliers = await allRows(() => db.from('suppliers').select('supplier_id,supplier_name').eq('org_id', scope.remoteId));
+  const supplierMap = new Map(suppliers.map((s) => [s.supplier_id, s.supplier_name]));
+  const productMap = new Map(catalogData.productRows.map((p) => [p.product_id, p]));
+  let list = orders.map((o) => {
+    const lines = items.filter((i) => i.purchase_id === o.purchase_id).map((i) => ({ ...i, product_name: productMap.get(i.product_id)?.product_name || 'Unknown product', sku: productMap.get(i.product_id)?.sku || '' }));
+    return { ...withoutRemoteOrg(o), id: o.purchase_id, purchase_order_id: o.purchase_id, purchase_order_no: o.reference_number || `PO-${String(o.purchase_id).slice(0, 8).toUpperCase()}`, supplier_name: supplierMap.get(o.supplier_id) || 'Unknown supplier', total_amount: number(o.total_cost), organization_id: scope.centralId, organization_name: scope.centralName, items: lines };
+  });
+  const search = safeSearch(query.search).toLowerCase();
+  if (search) list = list.filter((p) => `${p.purchase_order_no} ${p.supplier_name}`.toLowerCase().includes(search));
+  if (query.status && query.status !== 'all') list = list.filter((p) => String(p.status).toLowerCase() === String(query.status).toLowerCase());
+  return paginate(list, query, 100);
+}
+
+async function activity(db, scope) {
+  const [staffRows, productRows] = await Promise.all([
+    allRows(() => db.from('user_staff').select('user_id,full_name,email').eq('org_id', scope.remoteId)),
+    allRows(() => db.from('products').select('product_id').eq('org_id', scope.remoteId)),
+  ]);
+  const userIds = staffRows.map((s) => s.user_id).filter(Boolean);
+  const productIds = productRows.map((p) => p.product_id).filter(Boolean);
+  const [auditRows, adjustmentRows, txRows] = await Promise.all([
+    allByChunks(userIds, (ids) => db.from('audit_logs').select('*').in('user_id', ids).order('created_at', { ascending: false })),
+    allByChunks(productIds, (ids) => db.from('stock_adjustments').select('*').in('product_id', ids).order('adjustment_date', { ascending: false })),
+    allRows(() => db.from('transactions').select('transaction_id,txn_datetime,status,total_amount').eq('org_id', scope.remoteId).order('txn_datetime', { ascending: false })),
+  ]);
+  const userMap = new Map(staffRows.map((s) => [s.user_id, s.full_name || s.email || 'Staff']));
+  const adjustments = adjustmentRows.slice(0, 500).map((a) => ({ id: `stock-${a.adjustment_id}`, action: a.adjustment_type || 'Stock adjustment', module: 'Inventory', entity_id: a.product_id, actor_name: userMap.get(a.user_id) || 'Staff', created_at: a.adjustment_date, details: { quantity: a.quantity, reason: a.reason, reference: a.reference, notes: a.notes }, organization_id: scope.centralId }));
+  const audits = auditRows.map((a) => ({ ...withoutRemoteOrg(a), id: a.log_id, actor_name: userMap.get(a.user_id) || 'Staff', organization_id: scope.centralId }));
+  const sales = txRows.map((t) => ({ id: `sale-${t.transaction_id}`, action: `Sale ${t.status}`, module: 'Sales', entity_id: t.transaction_id, actor_name: 'Customer / Staff', created_at: t.txn_datetime, details: { total_amount: t.total_amount }, organization_id: scope.centralId }));
+  return [...audits, ...adjustments, ...sales].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+}
+
+async function buildReport(db, scope, catalogData, txData, purchaseRows) {
+  const tx = txData.transactions;
+  const completed = tx.filter((t) => String(t.status).toLowerCase() === 'completed');
+  const items = txData.transactionItems.filter((i) => completed.some((t) => t.transaction_id === i.transaction_id));
+  const productMap = new Map(catalogData.productRows.map((p) => [p.product_id, p]));
+  const units = items.reduce((sum, i) => sum + number(i.quantity), 0);
+  const revenue = completed.reduce((sum, t) => sum + number(t.total_amount), 0);
+  // Historical cost snapshots are not stored by the Clothing schema. This is explicitly an estimate using current cost_price.
+  const estimatedCost = items.reduce((sum, i) => sum + number(i.quantity) * number(productMap.get(i.product_id)?.cost_price), 0);
+  const inventoryUnits = catalogData.inventoryRows.reduce((sum, i) => sum + number(i.current_stock), 0);
+  const inventoryValue = catalogData.inventoryRows.reduce((sum, i) => sum + number(i.current_stock) * number(productMap.get(i.product_id)?.cost_price), 0);
+  const lowStock = catalogData.products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= p.reorder_threshold).length;
+  const outOfStock = catalogData.products.filter((p) => p.stock_quantity <= 0).length;
+  const purchaseIds = purchaseRows.map((o) => o.purchase_id).filter(Boolean);
+  const purchaseItems = await allByChunks(purchaseIds, (ids) => db.from('purchase_items').select('purchase_id,quantity').in('purchase_id', ids));
+  const unitsByPurchase = new Map();
+  for (const item of purchaseItems) unitsByPurchase.set(item.purchase_id, (unitsByPurchase.get(item.purchase_id) || 0) + number(item.quantity));
+  const purchaseList = purchaseRows;
+  const purchasedItems = purchaseList.filter((o) => String(o.status).toLowerCase() !== 'cancelled').reduce((sum, o) => sum + number(o.total_cost), 0);
+  const orderedUnits = purchaseList.filter((o) => String(o.status).toLowerCase() !== 'cancelled').reduce((sum, o) => sum + number(unitsByPurchase.get(o.purchase_id)), 0);
+  const receivedUnits = purchaseList.filter((o) => String(o.status).toLowerCase() === 'received').reduce((sum, o) => sum + number(unitsByPurchase.get(o.purchase_id)), 0);
+  const topMap = new Map();
+  for (const item of items) {
+    const p = productMap.get(item.product_id) || {};
+    const key = item.product_id;
+    const prior = topMap.get(key) || { product_key: key, product_name: p.product_name || p.sku || 'Unknown product', units: 0, revenue: 0 };
+    prior.units += number(item.quantity);
+    prior.revenue += number(item.subtotal);
+    topMap.set(key, prior);
+  }
+  const topProducts = [...topMap.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+  return {
+    organization_id: scope.centralId,
+    products_count: catalogData.products.length,
+    sales: { amount: revenue, cost: estimatedCost, profit: revenue - estimatedCost, profit_is_estimate: true, transactions: completed.length, units },
+    inventory: { units: inventoryUnits, value: inventoryValue, healthy_units: catalogData.products.filter((p) => p.stock_quantity > p.reorder_threshold).reduce((sum, p) => sum + p.stock_quantity, 0), low_stock_units: catalogData.products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= p.reorder_threshold).reduce((sum, p) => sum + p.stock_quantity, 0), low_stock: lowStock, out_of_stock: outOfStock },
+    purchases: { amount: purchasedItems, ordered: orderedUnits, received: receivedUnits },
+    topProducts,
+  };
+}
+
+async function overview(db, scope, catalogData, txData, staffRows, customerRows, purchaseRows, report) {
+  const completed = txData.transactions.filter((t) => String(t.status).toLowerCase() === 'completed');
+  return {
+    organizationId: scope.centralId,
+    organizationName: scope.centralName,
+    currency: scope.currency,
+    salesAmount: report.sales.amount,
+    grossProfit: report.sales.profit,
+    grossProfitIsEstimate: true,
+    transactionCount: completed.length,
+    salesLines: txData.transactionItems.length,
+    productsCount: catalogData.products.length,
+    customersCount: customerRows.length,
+    staffCount: staffRows.count,
+    inventoryUnits: report.inventory.units,
+    healthyUnits: report.inventory.healthy_units,
+    lowStockUnits: report.inventory.low_stock_units,
+    inventoryValue: report.inventory.value,
+    lowStock: report.inventory.low_stock,
+    outOfStock: report.inventory.out_of_stock,
+    purchaseAmount: report.purchases.amount,
+    unitsOrdered: report.purchases.ordered,
+    unitsReceived: report.purchases.received,
+    topProducts: report.topProducts,
+  };
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.setHeader('Vary', 'Authorization');
+  if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+  let main;
+  let clothing;
+  try {
+    ({ main, clothing } = clients());
+    if (!(await authorize(req, main))) return send(res, 403, { error: 'Super Admin access is required.' });
+    const scope = await resolveScope(main, clothing);
+    const resource = req.query.resource;
+    const query = req.query || {};
+
+    if (resource === 'organizations' || resource === 'organization') {
+      return send(res, 200, { count: 1, data: [{ id: scope.centralId, name: scope.centralName, org_name: scope.remoteName, currency_code: scope.currency, connected: true, source: 'clothing' }] });
+    }
+    if (resource === 'categories') return send(res, 200, await categories(clothing, scope));
+    if (resource === 'staff') return send(res, 200, await staff(clothing, scope, query));
+    if (resource === 'suppliers') return send(res, 200, await suppliers(clothing, scope, query));
+    if (resource === 'activity' || resource === 'audit-logs') {
+      let events = await activity(clothing, scope);
+      const search = safeSearch(query.search).toLowerCase();
+      if (search) events = events.filter((event) => `${event.action || ''} ${event.module || ''} ${event.actor_name || ''} ${event.entity_id || ''}`.toLowerCase().includes(search));
+      if (query.module && query.module !== 'all') events = events.filter((event) => event.module === query.module);
+      return send(res, 200, paginate(events, query, 100));
+    }
+
+    const catalogData = await catalog(clothing, scope);
+    if (resource === 'products') return send(res, 200, await products(clothing, scope, query));
+    if (resource === 'inventory') return send(res, 200, await inventory(clothing, scope, query));
+    if (resource === 'purchases' || resource === 'purchase-orders') return send(res, 200, await purchases(clothing, scope, query, catalogData));
+
+    const txData = await transactionsData(clothing, scope, catalogData);
+    if (resource === 'customers') return send(res, 200, await customers(clothing, scope, query, txData.transactions));
+
+    if (resource === 'transactions') {
+      let list = txData.transactions;
+      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
+      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
+      if (query.status && query.status !== 'all') list = list.filter((t) => t.status === query.status);
+      if (query.method && query.method !== 'all') list = list.filter((t) => t.payment_method === query.method);
+      const search = safeSearch(query.search).toLowerCase();
+      if (search) list = list.filter((t) => `${t.txn_code} ${t.customer_name} ${t.first_product}`.toLowerCase().includes(search));
+      return send(res, 200, paginate(list, query, 100));
+    }
+    if (resource === 'dashboard-transactions') {
+      let list = txData.transactions;
+      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
+      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
+      if (query.limit) list = list.slice(0, Math.min(100, Number(query.limit)));
+      return send(res, 200, { count: list.length, data: list.map((t) => ({ id: t.id, transaction_no: t.txn_code, txn_code: t.txn_code, transaction_date: t.transaction_date, occurred_at: t.transaction_date, total: t.total_amount, total_amount: t.total_amount, status: t.status, organization_id: scope.centralId, organization_name: scope.centralName })) });
+    }
+    if (resource === 'transaction-kpis') {
+      let list = txData.transactions;
+      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
+      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
+      const sum = (items) => items.reduce((total, t) => total + number(t.total_amount), 0);
+      const completed = list.filter((t) => t.status === 'completed');
+      const pending = list.filter((t) => t.status === 'pending');
+      const refunded = list.filter((t) => ['refunded', 'cancelled'].includes(t.status));
+      return send(res, 200, { total_count: list.length, total_amount: sum(list), completed_count: completed.length, completed_amount: sum(completed), pending_count: pending.length, pending_amount: sum(pending), refunded_count: refunded.length, refunded_amount: sum(refunded) });
+    }
+    if (resource === 'customer-kpis') {
+      const customerRows = await allRows(() => clothing.from('customers').select('*').eq('org_id', scope.remoteId));
+      const cutoff = Date.now() - 30 * 86400000;
+      const active = new Set(txData.transactions.filter((t) => String(t.status).toLowerCase() === 'completed' && new Date(t.transaction_date).getTime() >= cutoff).map((t) => t.customer_id).filter(Boolean));
+      const spent = txData.transactions.filter((t) => t.status === 'completed').reduce((sum, t) => sum + number(t.total_amount), 0);
+      return send(res, 200, { total: customerRows.length, new_30d: customerRows.filter((c) => new Date(c.registration_date || c.created_at).getTime() >= cutoff).length, active_30d: active.size, avg_lifetime: customerRows.length ? spent / customerRows.length : 0, vip: customerRows.filter((c) => String(c.segment || '').toLowerCase() === 'vip').length });
+    }
+    if (resource === 'reports' || resource === 'summary') {
+      const purchaseOrders = await allRows(() => clothing.from('purchase_orders').select('*').eq('org_id', scope.remoteId));
+      return send(res, 200, await buildReport(clothing, scope, catalogData, txData, purchaseOrders));
+    }
+    if (resource === 'overview') {
+      const [staffRows, customerRows, purchaseOrders] = await Promise.all([
+        staff(clothing, scope, { page: 1, limit: 1 }),
+        allRows(() => clothing.from('customers').select('*').eq('org_id', scope.remoteId)),
+        allRows(() => clothing.from('purchase_orders').select('*').eq('org_id', scope.remoteId)),
+      ]);
+      const report = await buildReport(clothing, scope, catalogData, txData, purchaseOrders);
+      return send(res, 200, await overview(clothing, scope, catalogData, txData, staffRows, customerRows, purchaseOrders, report));
+    }
+    return send(res, 404, { error: 'Unknown Clothing organization resource.' });
+  } catch (error) {
+    console.error('Organization 2 (Clothing) API error:', error);
+    return send(res, 500, { error: error?.message || 'Unable to retrieve Clothing organization data.' });
+  }
+}

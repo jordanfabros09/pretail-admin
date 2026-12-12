@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronRight, Building2, Package, Users, ContactRound, BadgeDollarSign, FileText, Boxes, Truck } from 'lucide-react'
+import { ChevronRight, Building2, Package, Users, ContactRound, BadgeDollarSign, FileText, Boxes, Truck, ClipboardList, History } from 'lucide-react'
 import Card, { CardHeader } from '../components/ui/Card'
 import Button from '../components/ui/Button'
 import Badge from '../components/ui/Badge'
@@ -9,13 +9,15 @@ import DataTable from '../components/ui/DataTable'
 import { EmptyState, ErrorState, Spinner } from '../components/ui/States'
 import SalesBars from '../components/charts/SalesBars'
 import useQuery from '../hooks/useQuery'
+import { companyOrgApi } from '../lib/companyOrgApi'
 import { org1Api } from '../lib/org1Api'
+import { org2Api } from '../lib/org2Api'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatShortDateTime, money, moneyCompact, num } from '../lib/format'
 import { StockBadge } from '../components/ui/Badges'
 
-const ORG1_ID = '11111111-1111-4111-8111-111111111111'
-const TABS = ['Overview', 'Products', 'Staff', 'Customers', 'Transactions', 'Inventory', 'Reports']
+const BASE_TABS = ['Overview', 'Products', 'Staff', 'Customers', 'Suppliers', 'Transactions', 'Inventory', 'Reports']
+const CLOTHING_TABS = [...BASE_TABS, 'Purchases', 'Activity']
 const yearStart = () => `${new Date().getFullYear()}-01-01`
 const today = () => new Date().toISOString().slice(0, 10)
 const listData = (response) => Array.isArray(response?.data) ? response.data : []
@@ -35,23 +37,37 @@ export default function OrganizationDetail() {
   const navigate = useNavigate()
   const [tab, setTab] = useState('Overview')
 
-  const directory = useQuery(() => org1Api('organizations'), [id])
-  const overview = useQuery(() => org1Api('overview'), [id])
-  const products = useQuery(() => org1Api('products', { page: 1, limit: 100 }), [id])
-  const staff = useQuery(() => org1Api('staff', { page: 1, limit: 100 }), [id])
-  const customers = useQuery(() => org1Api('customers', { page: 1, limit: 100 }), [id])
-  const transactions = useQuery(() => org1Api('transactions', { page: 1, limit: 50 }), [id])
-  const inventory = useQuery(() => org1Api('inventory', { page: 1, limit: 100 }), [id])
-  const reports = useQuery(() => org1Api('reports'), [id])
-  const yearTransactions = useQuery(() => org1Api('dashboard-transactions', { from: yearStart(), to: today() }), [id])
-
+  const directory = useQuery(() => companyOrgApi('organizations'), [])
   const organization = listData(directory.data).find((item) => item.id === id)
+  const sourceKey = organization?.source || null
+  const dataApi = sourceKey === 'organization_1' ? org1Api : sourceKey === 'organization_2' ? org2Api : null
+  const tabs = sourceKey === 'organization_2' ? CLOTHING_TABS : BASE_TABS
+
+  const overview = useQuery(() => dataApi ? dataApi('overview') : Promise.resolve(null), [id, sourceKey])
+  const products = useQuery(() => dataApi ? dataApi('products', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const staff = useQuery(() => dataApi ? dataApi('staff', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const customers = useQuery(() => dataApi ? dataApi('customers', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const suppliers = useQuery(() => dataApi ? dataApi('suppliers', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const transactions = useQuery(() => dataApi ? dataApi('transactions', { page: 1, limit: 50 }) : Promise.resolve(null), [id, sourceKey])
+  const inventory = useQuery(() => dataApi ? dataApi('inventory', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const reports = useQuery(() => dataApi ? dataApi('reports') : Promise.resolve(null), [id, sourceKey])
+  const yearTransactions = useQuery(() => dataApi ? dataApi('dashboard-transactions', { from: yearStart(), to: today() }) : Promise.resolve(null), [id, sourceKey])
+  const purchases = useQuery(() => sourceKey === 'organization_2' ? org2Api('purchases', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  const activity = useQuery(() => sourceKey === 'organization_2' ? org2Api('activity', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+
+  useEffect(() => {
+    if (!tabs.includes(tab)) setTab('Overview')
+  }, [sourceKey, tab, tabs])
+
   const summary = overview.data
   const productRows = listData(products.data)
   const staffRows = listData(staff.data)
   const customerRows = listData(customers.data)
+  const supplierRows = listData(suppliers.data)
   const transactionRows = listData(transactions.data)
   const inventoryRows = listData(inventory.data)
+  const purchaseRows = listData(purchases.data)
+  const activityRows = listData(activity.data)
   const monthlyRows = useMemo(() => {
     const sums = new Map()
     for (const row of listData(yearTransactions.data)) {
@@ -70,46 +86,32 @@ export default function OrganizationDetail() {
   }, [yearTransactions.data])
   const hasSales = listData(yearTransactions.data).some((row) => row.status === 'completed')
 
-  if (id !== ORG1_ID) {
-    return <ErrorState message="This organization is not connected to the Organization 1 data source." onRetry={() => navigate('/organizations')} />
-  }
-  if (directory.loading || overview.loading) return <Spinner label="Loading live Organization 1 data…" />
+  if (directory.loading) return <Spinner label="Loading organization directory…" />
   if (directory.error) return <ErrorState message={directory.error} onRetry={directory.reload} />
-  if (!organization) return <EmptyState icon={Building2} title="No Organization 1 record yet" message="The organization details will appear here when the Organization 1 database contains its organization record." action={<Button onClick={() => navigate('/organizations')}>Back to organizations</Button>} />
+  if (!organization) return <EmptyState icon={Building2} title="Organization not found" message="This organization is not present in the connected operational data sources." action={<Button onClick={() => navigate('/organizations')}>Back to organizations</Button>} />
+  if (!dataApi) return <ErrorState message="This organization is listed centrally but its operational database is not connected yet." onRetry={() => navigate('/organizations')} />
+  if (overview.loading) return <Spinner label={`Loading ${organization.name} live data…`} />
   if (overview.error) return <ErrorState message={overview.error} onRetry={overview.reload} />
+  if (!summary) return <EmptyState icon={Building2} title="No operational summary returned" message="The organization connection is active, but its database did not return a summary." />
 
   const lowStockRows = inventoryRows.filter((row) => ['low_stock', 'out_of_stock'].includes(row.stock_status)).slice(0, 6)
-
   const generateReport = () => {
     if (!reports.data || !summary) return
     const r = reports.data
     const metrics = [
-      ['Organization', organization.name],
-      ['Organization ID', organization.id],
-      ['Report date', today()],
-      ['Products', summary.productsCount],
-      ['Staff', summary.staffCount],
-      ['Customers', summary.customersCount],
-      ['Sales revenue', r.sales?.amount],
-      ['Gross profit', r.sales?.profit],
-      ['Transactions', r.sales?.transactions],
-      ['Units sold', r.sales?.units],
-      ['Inventory units', r.inventory?.units],
-      ['Inventory value', r.inventory?.value],
-      ['Low-stock rows', r.inventory?.low_stock],
-      ['Out-of-stock rows', r.inventory?.out_of_stock],
-      ['Purchase spend', r.purchases?.amount],
+      ['Organization', organization.name], ['Organization ID', organization.id], ['Report date', today()],
+      ['Products', summary.productsCount], ['Staff', summary.staffCount], ['Customers', summary.customersCount],
+      ['Sales revenue', r.sales?.amount], ['Gross profit', r.sales?.profit], ['Transactions', r.sales?.transactions],
+      ['Units sold', r.sales?.units], ['Inventory units', r.inventory?.units], ['Inventory value', r.inventory?.value],
+      ['Low-stock rows', r.inventory?.low_stock], ['Out-of-stock rows', r.inventory?.out_of_stock], ['Recorded purchase value', r.purchases?.amount],
     ]
-    const parts = [toCsv(metrics, [
-      { header: 'Metric', value: (row) => row[0] },
-      { header: 'Value', value: (row) => row[1] },
-    ])]
+    const parts = [toCsv(metrics, [{ header: 'Metric', value: (row) => row[0] }, { header: 'Value', value: (row) => row[1] }])]
     if (summary.topProducts?.length) parts.push(toCsv(summary.topProducts, [
       { header: 'Top product', value: (row) => row.product_name },
       { header: 'Units sold', value: (row) => row.units },
       { header: 'Revenue', value: (row) => row.revenue },
     ]))
-    downloadCsv(`organization-1-report-${today()}.csv`, parts.join('\r\n\r\n'))
+    downloadCsv(`${organization.short_code || 'organization'}-report-${today()}.csv`, parts.join('\r\n\r\n'))
   }
 
   const productColumns = [
@@ -134,21 +136,44 @@ export default function OrganizationDetail() {
     { key: 'total_spent', header: 'Total spent', render: (row) => money(row.total_spent) },
     { key: 'last_txn_at', header: 'Last transaction', render: (row) => formatShortDateTime(row.last_txn_at) },
   ]
+  const supplierColumns = [
+    { key: 'supplier_code', header: 'Supplier ID' }, { key: 'supplier_name', header: 'Supplier' },
+    { key: 'contact_person', header: 'Contact', render: (row) => row.contact_person || '—' },
+    { key: 'email', header: 'Email', render: (row) => row.email || '—' },
+    { key: 'phone', header: 'Phone', render: (row) => row.phone || '—' },
+    { key: 'purchase_order_count', header: 'Purchase orders', render: (row) => num(row.purchase_order_count) },
+  ]
   const transactionColumns = [
     { key: 'txn_code', header: 'Transaction' },
     { key: 'occurred_at', header: 'Date', render: (row) => formatShortDateTime(row.occurred_at) },
     { key: 'customer_name', header: 'Customer', render: (row) => row.customer_name || 'Walk-in customer' },
     { key: 'first_product', header: 'Product', render: (row) => `${row.first_product || '—'}${row.item_count > 1 ? ` +${row.item_count - 1} more` : ''}` },
     { key: 'total', header: 'Amount', render: (row) => money(row.total) },
+    { key: 'payment_method', header: 'Payment', render: (row) => row.payment_method || '—' },
     { key: 'status', header: 'Status', render: (row) => <Badge tone={row.status === 'completed' ? 'success' : row.status === 'pending' ? 'warning' : 'neutral'}>{row.status || '—'}</Badge> },
   ]
   const inventoryColumns = [
     { key: 'name', header: 'Product', render: (row) => <div className="leading-tight"><p className="text-[12px] text-ink">{row.name}</p><p className="text-[10px] text-ink-muted">SKU {row.sku || '—'}</p></div> },
-    { key: 'warehouse_name', header: 'Warehouse', render: (row) => row.warehouse_name || '—' },
+    { key: 'warehouse_name', header: 'Location', render: (row) => row.warehouse_name || row.location || '—' },
     { key: 'stock_quantity', header: 'Current stock', render: (row) => num(row.stock_quantity) },
     { key: 'reorder_threshold', header: 'Threshold', render: (row) => num(row.reorder_threshold) },
     { key: 'stock_status', header: 'Status', render: (row) => <StockBadge status={row.stock_status} /> },
     { key: 'last_movement_at', header: 'Last updated', render: (row) => formatShortDateTime(row.last_movement_at) },
+  ]
+  const purchaseColumns = [
+    { key: 'purchase_order_no', header: 'Purchase order' },
+    { key: 'purchase_date', header: 'Date', render: (row) => formatShortDateTime(row.purchase_date) },
+    { key: 'supplier_name', header: 'Supplier' },
+    { key: 'total_units', header: 'Units', render: (row) => num(row.items?.reduce((sum, item) => sum + Number(item.quantity || 0), 0) || row.total_units) },
+    { key: 'total_amount', header: 'Total cost', render: (row) => money(row.total_amount) },
+    { key: 'status', header: 'Status', render: (row) => <Badge tone={row.status === 'received' ? 'success' : row.status === 'cancelled' ? 'danger' : 'warning'}>{row.status || '—'}</Badge> },
+  ]
+  const activityColumns = [
+    { key: 'created_at', header: 'Date / time', render: (row) => formatShortDateTime(row.created_at) },
+    { key: 'module', header: 'Module', render: (row) => row.module || 'System' },
+    { key: 'action', header: 'Activity', render: (row) => row.action || '—' },
+    { key: 'actor_name', header: 'Performed by', render: (row) => row.actor_name || '—' },
+    { key: 'entity_id', header: 'Record', render: (row) => row.entity_id ? String(row.entity_id).slice(0, 12) : '—' },
   ]
 
   return (
@@ -161,13 +186,13 @@ export default function OrganizationDetail() {
         <div className="flex items-center gap-3.5">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand-wash text-brand"><Building2 size={22} /></div>
           <div><div className="flex items-center gap-2"><h1 className="text-[22px] text-ink">{organization.name}</h1><Badge tone="success">Live connected</Badge></div>
-            <p className="text-[11px] text-ink-muted">Organization ID: {organization.id} · Currency: {organization.currency_code || 'PHP'} · Read-only source</p>
+            <p className="text-[11px] text-ink-muted">Central ID: {organization.id} · Currency: {organization.currency_code || 'PHP'} · Read-only source</p>
           </div>
         </div>
         <Button variant="primary" icon={FileText} onClick={generateReport} disabled={!reports.data || !summary}>Generate report</Button>
       </Card>
 
-      <Tabs tabs={TABS} value={tab} onChange={setTab} />
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
 
       {tab === 'Overview' && (
         <>
@@ -180,7 +205,7 @@ export default function OrganizationDetail() {
           <div className="grid gap-4 lg:grid-cols-2">
             <Card className="flex flex-col gap-3 p-[18px]">
               <CardHeader title={`${organization.name} sales`} subtitle="Monthly completed sales · current year" />
-              {yearTransactions.loading ? <Spinner /> : yearTransactions.error ? <ErrorState message={yearTransactions.error} onRetry={yearTransactions.reload} /> : hasSales ? <SalesBars data={monthlyRows} height={190} /> : <EmptyState icon={BadgeDollarSign} title="No completed sales yet" message="The monthly sales chart will appear when Organization 1 records completed transactions." />}
+              {yearTransactions.loading ? <Spinner /> : yearTransactions.error ? <ErrorState message={yearTransactions.error} onRetry={yearTransactions.reload} /> : hasSales ? <SalesBars data={monthlyRows} height={190} /> : <EmptyState icon={BadgeDollarSign} title="No completed sales yet" message="The monthly sales chart will appear when completed transactions are recorded." />}
             </Card>
             <Card className="flex flex-col gap-3 p-[18px]">
               <CardHeader title="Inventory alerts" subtitle="Items at or below their reorder thresholds" />
@@ -188,36 +213,38 @@ export default function OrganizationDetail() {
             </Card>
           </div>
           <Card className="flex flex-col gap-3 p-[18px]">
-            <CardHeader title="Recent transactions" subtitle="Latest sales from Organization 1" action={<Link to="/transactions" className="text-[11px] text-brand hover:underline">Open transactions</Link>} />
-            <DataTable columns={transactionColumns} rows={transactionRows.slice(0, 5)} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload}
-              empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="New Organization 1 transactions will appear here automatically." />} />
+            <CardHeader title="Recent transactions" subtitle={`Latest sales from ${organization.name}`} action={<Link to="/transactions" className="text-[11px] text-brand hover:underline">Open transactions</Link>} />
+            <DataTable columns={transactionColumns} rows={transactionRows.slice(0, 5)} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="New organization transactions will appear here automatically." />} />
           </Card>
         </>
       )}
 
-      {tab === 'Products' && <DataTable columns={productColumns} rows={productRows} loading={products.loading} error={products.error} onRetry={products.reload} empty={<EmptyState icon={Package} title="No Organization 1 products yet" message="Products will appear here as soon as they are recorded in Organization 1." />} />}
-      {tab === 'Staff' && <DataTable columns={staffColumns} rows={staffRows} loading={staff.loading} error={staff.error} onRetry={staff.reload} empty={<EmptyState icon={Users} title="No Organization 1 staff yet" message="Staff records will appear here when they are added to the Organization 1 staff table." />} />}
-      {tab === 'Customers' && <DataTable columns={customerColumns} rows={customerRows} loading={customers.loading} error={customers.error} onRetry={customers.reload} empty={<EmptyState icon={ContactRound} title="No Organization 1 customers yet" message="Customer records will appear here when they are added to Organization 1." />} />}
-      {tab === 'Transactions' && <DataTable columns={transactionColumns} rows={transactionRows} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="Sales transactions from Organization 1 will appear here." />} />}
-      {tab === 'Inventory' && <DataTable columns={inventoryColumns} rows={inventoryRows} loading={inventory.loading} error={inventory.error} onRetry={inventory.reload} empty={<EmptyState icon={Boxes} title="No inventory records yet" message="Organization 1 inventory records will appear here when available." />} />}
+      {tab === 'Products' && <DataTable columns={productColumns} rows={productRows} loading={products.loading} error={products.error} onRetry={products.reload} empty={<EmptyState icon={Package} title="No products yet" message="Product records will appear here when added to the organization's catalog." />} />}
+      {tab === 'Staff' && <DataTable columns={staffColumns} rows={staffRows} loading={staff.loading} error={staff.error} onRetry={staff.reload} empty={<EmptyState icon={Users} title="No staff yet" message="Staff records will appear here when they are added to this organization." />} />}
+      {tab === 'Customers' && <DataTable columns={customerColumns} rows={customerRows} loading={customers.loading} error={customers.error} onRetry={customers.reload} empty={<EmptyState icon={ContactRound} title="No customers yet" message="Customer records will appear here when they are added to this organization." />} />}
+      {tab === 'Suppliers' && <DataTable columns={supplierColumns} rows={supplierRows} loading={suppliers.loading} error={suppliers.error} onRetry={suppliers.reload} empty={<EmptyState icon={Truck} title="No suppliers yet" message="Supplier records will appear here when they are added to this organization." />} />}
+      {tab === 'Transactions' && <DataTable columns={transactionColumns} rows={transactionRows} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="Sales transactions will appear here when available." />} />}
+      {tab === 'Inventory' && <DataTable columns={inventoryColumns} rows={inventoryRows} loading={inventory.loading} error={inventory.error} onRetry={inventory.reload} empty={<EmptyState icon={Boxes} title="No inventory records yet" message="Inventory records will appear here when available." />} />}
+      {tab === 'Purchases' && <DataTable columns={purchaseColumns} rows={purchaseRows} loading={purchases.loading} error={purchases.error} onRetry={purchases.reload} empty={<EmptyState icon={ClipboardList} title="No purchase orders yet" message="Clothing purchase orders will appear here when recorded." />} />}
+      {tab === 'Activity' && <DataTable columns={activityColumns} rows={activityRows} loading={activity.loading} error={activity.error} onRetry={activity.reload} empty={<EmptyState icon={History} title="No activity records yet" message="Audit events and stock movements will appear here when recorded." />} />}
       {tab === 'Reports' && (
         <>
           {reports.loading ? <Spinner /> : reports.error ? <ErrorState message={reports.error} onRetry={reports.reload} /> : reports.data ? (
             <div className="grid gap-4 lg:grid-cols-2">
               <Card className="flex flex-col gap-3 p-[18px]">
-                <CardHeader title="Sales performance" subtitle="Live totals from Organization 1 fact sales" />
+                <CardHeader title="Sales performance" subtitle={reports.data.sales?.profit_is_estimate ? 'Gross profit is estimated using current product cost prices' : 'Live operational sales totals'} />
                 <div className="grid grid-cols-2 gap-4">{[['Revenue', money(reports.data.sales?.amount)], ['Gross profit', money(reports.data.sales?.profit)], ['Transactions', num(reports.data.sales?.transactions)], ['Units sold', num(reports.data.sales?.units)]].map(([label, value]) => <div key={label}><p className="text-[11px] text-ink-muted">{label}</p><p className="mt-1 text-[18px] font-semibold text-ink">{value}</p></div>)}</div>
               </Card>
               <Card className="flex flex-col gap-3 p-[18px]">
-                <CardHeader title="Inventory and purchasing" subtitle="Current Organization 1 records" />
-                <div className="grid grid-cols-2 gap-4">{[['Inventory units', num(reports.data.inventory?.units)], ['Inventory value', money(reports.data.inventory?.value)], ['Low-stock rows', num(reports.data.inventory?.low_stock)], ['Out of stock', num(reports.data.inventory?.out_of_stock)], ['Purchase spend', money(reports.data.purchases?.amount)], ['Units received', num(reports.data.purchases?.received)]].map(([label, value]) => <div key={label}><p className="text-[11px] text-ink-muted">{label}</p><p className="mt-1 text-[16px] font-semibold text-ink">{value}</p></div>)}</div>
+                <CardHeader title="Inventory and purchasing" subtitle="Current organization records" />
+                <div className="grid grid-cols-2 gap-4">{[['Inventory units', num(reports.data.inventory?.units)], ['Inventory value', money(reports.data.inventory?.value)], ['Low-stock rows', num(reports.data.inventory?.low_stock)], ['Out of stock', num(reports.data.inventory?.out_of_stock)], ['Recorded purchase value', money(reports.data.purchases?.amount)], ['Units received', num(reports.data.purchases?.received)]].map(([label, value]) => <div key={label}><p className="text-[11px] text-ink-muted">{label}</p><p className="mt-1 text-[16px] font-semibold text-ink">{value}</p></div>)}</div>
               </Card>
               <Card className="flex flex-col gap-3 p-[18px] lg:col-span-2">
                 <CardHeader title="Top products" subtitle="Ranked by recorded sales revenue" />
-                {summary.topProducts?.length ? <ol className="divide-y divide-line">{summary.topProducts.map((product, index) => <li key={product.product_key || index} className="flex items-center justify-between gap-3 py-2.5 text-[12px]"><span><b className="mr-2 text-brand">#{index + 1}</b>{product.product_name}</span><span className="text-right"><b>{money(product.revenue)}</b><span className="ml-3 text-ink-muted">{num(product.units)} units</span></span></li>)}</ol> : <EmptyState icon={Package} title="No product sales yet" message="Top products will appear when sales are recorded in Organization 1." />}
+                {summary.topProducts?.length ? <ol className="divide-y divide-line">{summary.topProducts.map((product, index) => <li key={product.product_key || product.product_key === 0 ? product.product_key : index} className="flex items-center justify-between gap-3 py-2.5 text-[12px]"><span><b className="mr-2 text-brand">#{index + 1}</b>{product.product_name}</span><span className="text-right"><b>{money(product.revenue)}</b><span className="ml-3 text-ink-muted">{num(product.units)} units</span></span></li>)}</ol> : <EmptyState icon={Package} title="No product sales yet" message="Top products will appear when sales are recorded." />}
               </Card>
             </div>
-          ) : <EmptyState icon={Truck} title="No report data yet" message="Organization 1 reporting data will appear here when available." />}
+          ) : <EmptyState icon={Truck} title="No report data yet" message="Operational reporting data will appear here when available." />}
         </>
       )}
     </>

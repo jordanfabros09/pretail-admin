@@ -67,3 +67,10 @@ supabase/
 ## Organization 1 operational data
 
 The Super Admin dashboard reads Organization 1 operational data through a protected Vercel API. Configure the server-only credentials described in [ORG1_BACKEND_SETUP.md](./ORG1_BACKEND_SETUP.md) before deploying. The Organization 1 pages are read-only in this integration; operational changes should continue to be made in the Organization 1 system until write endpoints are implemented and reviewed.
+
+
+## Organization 2 — P Retail Clothing operational data
+
+The Super Admin portal can now read P Retail Clothing's separate operational Supabase database through the protected, read-only Vercel API in `api/org2/[resource].js`. Configure the server-only `ORG2_SUPABASE_URL` and `ORG2_SUPABASE_SERVICE_ROLE_KEY` variables and redeploy. See [ORG2_CLOTHING_CONNECTION_SETUP.md](./ORG2_CLOTHING_CONNECTION_SETUP.md) for the exact setup and verification steps.
+
+The Clothing Admin remains the system of record for products, inventory, customers, suppliers, purchases, sales, and staff. The Super Admin portal does not write to the Clothing database or copy those records into the central database.
