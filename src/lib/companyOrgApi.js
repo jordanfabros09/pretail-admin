@@ -1,5 +1,6 @@
 import { org1Api } from './org1Api'
 import { org2Api } from './org2Api'
+import { cachedGet, makeKey, peekCache } from './apiCache'
 
 const SOURCES = [
   { key: 'organization_1', api: org1Api },
@@ -34,19 +35,18 @@ async function loadSourceRows(source, resource, params) {
   delete filters.page
   delete filters.limit
   delete filters.organizationId
-  const all = []
-  let page = 1
-  let expectedCount = null
-  while (page <= 1000) {
-    const response = await source.api(resource, { ...filters, page, limit: PAGE_SIZE })
-    if (Array.isArray(response)) return response.map((row) => ({ ...row, source: source.key }))
-    const batch = Array.isArray(response?.data) ? response.data : []
-    expectedCount = Number(response?.count ?? batch.length)
-    all.push(...batch.map((row) => ({ ...row, source: source.key })))
-    if (batch.length < PAGE_SIZE || all.length >= expectedCount) break
-    page += 1
-  }
-  if (page > 1000) throw new Error(`${resource} returned too many pages; narrow the query.`)
+  const tag = (rows) => rows.map((row) => ({ ...row, source: source.key }))
+  const first = await source.api(resource, { ...filters, page: 1, limit: PAGE_SIZE })
+  if (Array.isArray(first)) return tag(first)
+  const firstBatch = Array.isArray(first?.data) ? first.data : []
+  const expectedCount = Number(first?.count ?? firstBatch.length)
+  const all = tag(firstBatch)
+  if (firstBatch.length < PAGE_SIZE || all.length >= expectedCount) return all
+  // The first page told us the total, so every remaining page can be requested at once.
+  const pages = Math.ceil(expectedCount / PAGE_SIZE)
+  if (pages > 1000) throw new Error(`${resource} returned too many pages; narrow the query.`)
+  const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => source.api(resource, { ...filters, page: i + 2, limit: PAGE_SIZE })))
+  for (const response of rest) all.push(...tag(Array.isArray(response?.data) ? response.data : []))
   return all
 }
 
@@ -161,7 +161,7 @@ async function companyOrganizations() {
   return { count: data.length, data, warnings }
 }
 
-export async function companyOrgApi(resource, params = {}) {
+async function loadCompanyOrg(resource, params = {}) {
   if (resource === 'organizations') return companyOrganizations()
   let sources = await chooseSources(params.organizationId)
   // The current Electronics API does not expose audit events. Do not turn that known
@@ -239,17 +239,33 @@ export async function companyOrgApi(resource, params = {}) {
     return { count: rows.length, data: sortRows(resource, rows).slice(0, Math.max(1, Number(params.limit))), warnings }
   }
 
-  const { rows, warnings } = await collect(resource, params, sources)
   const page = Math.max(1, Number(params.page || 1))
   const limit = Math.min(5000, Math.max(1, Number(params.limit || 10)))
-  const summary = mergeSummary(await Promise.all(sources.map(async (source) => {
-    try { return await source.api(resource, { ...params, page: 1, limit: 1 }) } catch { return null }
-  })))
+  const [{ rows, warnings }, summaries] = await Promise.all([
+    collect(resource, params, sources),
+    Promise.all(sources.map(async (source) => {
+      try { return await source.api(resource, { ...params, page: 1, limit: 1 }) } catch { return null }
+    })),
+  ])
+  const summary = mergeSummary(summaries)
   const data = resource === 'dashboard-transactions' && params.limit
     ? rows.slice(0, Math.max(1, Number(params.limit)))
     : rows.slice((page - 1) * limit, page * limit)
   return { count: rows.length, data, summary, warnings }
 }
+
+const companyKey = (resource, params = {}) => makeKey('company', resource, params)
+
+/** Company-wide API with caching. Underlying org calls are cached too, so overlapping screens share work. */
+export function companyOrgApi(resource, params = {}) {
+  return cachedGet(companyKey(resource, params), () => loadCompanyOrg(resource, params), {
+    ttl: resource === 'organizations' ? 5 * 60 * 1000 : undefined,
+    persist: resource === 'organizations' || resource === 'overview',
+    cacheIf: (data) => !data?.warnings?.length,
+  })
+}
+/** Already-cached answer (fresh or stale) for the same call, or undefined. */
+companyOrgApi.peek = (resource, params = {}) => peekCache(companyKey(resource, params))
 
 export async function organizationApiForId(id) {
   if (id === ORG1_ID) return { api: org1Api, source: 'organization_1' }

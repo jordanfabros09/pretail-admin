@@ -43,7 +43,7 @@ export default function Sidebar({ open, onClose, onLogout }) {
               key={to} to={to} onClick={onClose}
               className={({ isActive }) => cn(
                 'flex h-10 items-center gap-2.5 rounded-lg px-[11px] text-[12px] transition-colors',
-                isActive ? 'bg-brand text-white' : 'font-medium text-sidebar-text hover:bg-white/5 hover:text-white',
+                isActive ? 'bg-brand text-white shadow-[0_6px_16px_-6px_rgba(36,99,235,0.7)]' : 'font-medium text-sidebar-text hover:bg-white/5 hover:text-white',
               )}
             >
               <Icon size={17} /> {label}

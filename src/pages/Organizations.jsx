@@ -15,8 +15,59 @@ import { supabase } from '../lib/supabaseClient'
 import { org1Api } from '../lib/org1Api'
 import { org2Api } from '../lib/org2Api'
 import { num } from '../lib/format'
+import { cachedGet, makeKey, peekCache } from '../lib/apiCache'
+import { prefetchOrganization } from '../lib/prefetchOrganization'
 
 const ORG1_ID = '11111111-1111-4111-8111-111111111111'
+const DIRECTORY_KEY = makeKey('organizations-page')
+
+// Everything the list needs is requested at once (central directory + both sources + both overviews),
+// instead of waiting for each step to finish before starting the next.
+async function loadDirectory() {
+  if (!supabase) throw new Error('Super Admin database is not configured.')
+  const centralPromise = supabase.from('organizations').select('id,short_code,name,description,is_active').order('name')
+  const [central, elDirectory, clDirectory, elOverview, clOverview] = await Promise.all([
+    centralPromise,
+    org1Api('organizations').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+    org2Api('organizations').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+    org1Api('overview').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+    org2Api('overview').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+  ])
+  if (central.error) throw central.error
+  const centralRows = central.data
+  const el = elDirectory.status === 'fulfilled' ? elDirectory.value?.data?.[0] : null
+  const cl = clDirectory.status === 'fulfilled' ? clDirectory.value?.data?.[0] : null
+  const summaries = {
+    EL: el && elOverview.status === 'fulfilled' ? elOverview.value : null,
+    CL: cl && clOverview.status === 'fulfilled' ? clOverview.value : null,
+  }
+  const data = (centralRows || []).map((row) => {
+    const isElectronics = row.short_code === 'EL'
+    const isClothing = row.short_code === 'CL'
+    const sourceRecord = isElectronics ? el : isClothing ? cl : null
+    const summary = summaries[row.short_code] || null
+    return {
+      id: isElectronics ? (sourceRecord?.id || ORG1_ID) : row.id,
+      canonical_id: row.id,
+      short_code: row.short_code,
+      name: row.name,
+      org_name: sourceRecord?.org_name || row.name,
+      description: row.description,
+      currency_code: sourceRecord?.currency_code || (isClothing ? 'PHP' : 'USD'),
+      connected: Boolean(sourceRecord),
+      source: isElectronics && sourceRecord ? 'organization_1' : isClothing && sourceRecord ? 'organization_2' : null,
+      products_count: Number(summary?.productsCount || 0),
+      staff_count: Number(summary?.staffCount || 0),
+      customers_count: Number(summary?.customersCount || 0),
+      sales_amount: Number(summary?.salesAmount || 0),
+      is_active: row.is_active !== false,
+    }
+  })
+  const warnings = []
+  if (elDirectory.status === 'rejected') warnings.push(`Electronics: ${elDirectory.reason?.message || 'Not connected'}`)
+  if (clDirectory.status === 'rejected') warnings.push(`Clothing: ${clDirectory.reason?.message || 'Not connected'}`)
+  return { count: data.length, data, warnings }
+}
 
 function Metric({ icon: Icon, label, value, loading }) {
   return <Card className="flex items-center gap-3 p-4"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-soft text-brand"><Icon size={17} /></div><div className="leading-tight"><p className="text-[20px] text-ink">{loading ? '—' : num(value)}</p><p className="text-[11px] text-ink-muted">{label}</p></div></Card>
@@ -26,53 +77,7 @@ export default function Organizations() {
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
   const q = useDebounce(cleanSearch(search))
-  const directory = useQuery(async () => {
-    if (!supabase) throw new Error('Super Admin database is not configured.')
-    const { data: centralRows, error } = await supabase.from('organizations')
-      .select('id,short_code,name,description,is_active').order('name')
-    if (error) throw error
-
-    const [elDirectory, clDirectory] = await Promise.allSettled([
-      org1Api('organizations'),
-      org2Api('organizations'),
-    ])
-    const el = elDirectory.status === 'fulfilled' ? elDirectory.value?.data?.[0] : null
-    const cl = clDirectory.status === 'fulfilled' ? clDirectory.value?.data?.[0] : null
-    const [elOverview, clOverview] = await Promise.allSettled([
-      el ? org1Api('overview') : Promise.resolve(null),
-      cl ? org2Api('overview') : Promise.resolve(null),
-    ])
-    const summaries = {
-      EL: elOverview.status === 'fulfilled' ? elOverview.value : null,
-      CL: clOverview.status === 'fulfilled' ? clOverview.value : null,
-    }
-    const data = (centralRows || []).map((row) => {
-      const isElectronics = row.short_code === 'EL'
-      const isClothing = row.short_code === 'CL'
-      const sourceRecord = isElectronics ? el : isClothing ? cl : null
-      const summary = summaries[row.short_code] || null
-      return {
-        id: isElectronics ? (sourceRecord?.id || ORG1_ID) : row.id,
-        canonical_id: row.id,
-        short_code: row.short_code,
-        name: row.name,
-        org_name: sourceRecord?.org_name || row.name,
-        description: row.description,
-        currency_code: sourceRecord?.currency_code || (isClothing ? 'PHP' : 'USD'),
-        connected: Boolean(sourceRecord),
-        source: isElectronics && sourceRecord ? 'organization_1' : isClothing && sourceRecord ? 'organization_2' : null,
-        products_count: Number(summary?.productsCount || 0),
-        staff_count: Number(summary?.staffCount || 0),
-        customers_count: Number(summary?.customersCount || 0),
-        sales_amount: Number(summary?.salesAmount || 0),
-        is_active: row.is_active !== false,
-      }
-    })
-    const warnings = []
-    if (elDirectory.status === 'rejected') warnings.push(`Electronics: ${elDirectory.reason?.message || 'Not connected'}`)
-    if (clDirectory.status === 'rejected') warnings.push(`Clothing: ${clDirectory.reason?.message || 'Not connected'}`)
-    return { count: data.length, data, warnings }
-  }, [])
+  const directory = useQuery(() => cachedGet(DIRECTORY_KEY, loadDirectory, { ttl: 60 * 1000, persist: true, cacheIf: (d) => !d?.warnings?.length }), [], { peek: () => peekCache(DIRECTORY_KEY) })
 
   const sourceRows = Array.isArray(directory.data?.data) ? directory.data.data : []
   const rows = useMemo(() => sourceRows.filter((org) =>
@@ -89,7 +94,7 @@ export default function Organizations() {
     { key: 'staff_count', header: 'Staff', render: (org) => org.connected ? num(org.staff_count) : '—' },
     { key: 'customers_count', header: 'Customers', render: (org) => org.connected ? num(org.customers_count) : '—' },
     { key: 'connection', header: 'Data connection', render: (org) => <Badge tone={org.connected ? 'success' : 'warning'}>{org.connected ? 'Live connected' : 'Not connected'}</Badge> },
-    { key: 'actions', header: 'Details', render: (org) => <Button icon={ExternalLink} disabled={!org.connected} onClick={() => navigate(`/organizations/${org.id}`)} className="h-8 px-2.5 text-[11px]">Open</Button> },
+    { key: 'actions', header: 'Details', render: (org) => <span onMouseEnter={() => org.connected && prefetchOrganization(org)} onFocus={() => org.connected && prefetchOrganization(org)} onTouchStart={() => org.connected && prefetchOrganization(org)}><Button icon={ExternalLink} disabled={!org.connected} onClick={() => navigate(`/organizations/${org.id}`)} className="h-8 px-2.5 text-[11px]">Open</Button></span> },
   ]
 
   return <>

@@ -31,11 +31,13 @@ export default function Org1LiveOverview() {
   const [loading, setLoading] = useState(false)
   const [lastUpdated, setLastUpdated] = useState(null)
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
+  const refresh = useCallback(async ({ force = false } = {}) => {
+    const cached = force ? undefined : org1Api.peek('overview')
+    if (cached) { setData(cached); setLastUpdated(new Date()) }   // show the last answer instantly
+    setLoading(!cached)
     setError('')
     try {
-      const result = await org1Api('overview')
+      const result = await (force ? org1Api.fresh('overview') : org1Api('overview'))
       setData(result)
       setLastUpdated(new Date())
     } catch (cause) {
@@ -59,7 +61,7 @@ export default function Org1LiveOverview() {
           </div>
           <p className="text-[11px] text-ink-muted">{data?.organizationName || 'Reading securely from the Organization 1 backend'}</p>
         </div>
-        <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={refresh}>{loading ? 'Refreshing…' : 'Refresh data'}</Button>
+        <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => refresh({ force: true })}>{loading ? 'Refreshing…' : 'Refresh data'}</Button>
       </div>
 
       {error && <div role="alert" className="rounded-lg border border-danger/20 bg-danger-soft px-3 py-2 text-[12px] text-danger">{error}</div>}

@@ -13,7 +13,7 @@ export default function Topbar({ title, profile, onMenu }) {
   const { settings } = useSettings()
   const name = profile?.full_name || profile?.email || 'Super Admin'
   return (
-    <header className="flex h-[76px] shrink-0 items-center justify-between gap-3 border-b border-line bg-white px-4 sm:px-7">
+    <header className="flex h-[76px] shrink-0 items-center justify-between gap-3 sticky top-0 z-20 border-b border-line bg-white/90 px-4 backdrop-blur sm:px-7">
       <div className="flex min-w-0 items-center gap-3">
         <button onClick={onMenu} aria-label="Open menu" className="rounded-md p-1.5 text-ink-2 hover:bg-surface lg:hidden"><Menu size={20} /></button>
         <div className="min-w-0 leading-tight">

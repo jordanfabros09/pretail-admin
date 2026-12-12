@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { allRowsParallel, cached, cachedAuthorize } from '../_lib/serverCache.js';
 
 // Organization 2 is the independently hosted P Retail Clothing operational database.
 // The organization is resolved by its exact identity, while the central Super Admin
@@ -13,7 +14,10 @@ const text = (value) => String(value ?? '').trim();
 const safeSearch = (value) => text(value).replace(/[%,()*\\]/g, ' ').replace(/\s+/g, ' ').slice(0, 100);
 const send = (res, status, body) => res.status(status).json(body);
 
+// Created once per warm instance instead of on every request.
+let sharedClients;
 function clients() {
+  if (sharedClients) return sharedClients;
   const mainUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const mainKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const clothingUrl = process.env.ORG2_SUPABASE_URL;
@@ -21,15 +25,26 @@ function clients() {
   if (!mainUrl || !mainKey || !clothingUrl || !clothingKey) {
     throw new Error('Clothing data connection is not configured. Add ORG2_SUPABASE_URL and ORG2_SUPABASE_SERVICE_ROLE_KEY to the Super Admin server environment.');
   }
-  return {
+  sharedClients = {
     main: createClient(mainUrl, mainKey, clientOptions),
     clothing: createClient(clothingUrl, clothingKey, clientOptions),
   };
+  return sharedClients;
 }
+
+// Short-lived server caches. The dashboard asks for several resources at once and they all derive from
+// the same catalog + transaction data, so that data is built once and shared instead of once per request.
+const AUTH_TTL_MS = 60 * 1000;
+const SCOPE_TTL_MS = 5 * 60 * 1000;
+const DATA_TTL_MS = 20 * 1000;
 
 async function authorize(req, main) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  return cachedAuthorize(token, AUTH_TTL_MS, () => verifySuperAdmin(token, main));
+}
+
+async function verifySuperAdmin(token, main) {
   if (!token) return false;
   const { data: { user }, error } = await main.auth.getUser(token);
   if (error || !user) return false;
@@ -46,26 +61,29 @@ async function rows(query) {
   return data || [];
 }
 
+// Pages are requested in parallel waves instead of strictly one after another.
 async function allRows(makeQuery, pageSize = PAGE_SIZE) {
-  const output = [];
-  for (let start = 0; ; start += pageSize) {
-    const batch = await rows(makeQuery().range(start, start + pageSize - 1));
-    output.push(...batch);
-    if (batch.length < pageSize) return output;
-  }
+  return allRowsParallel((start, end) => rows(makeQuery().range(start, end)), pageSize);
 }
 
 async function allByChunks(ids, makeQuery, chunkSize = 100) {
   const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+  const chunks = [];
+  for (let start = 0; start < uniqueIds.length; start += chunkSize) chunks.push(uniqueIds.slice(start, start + chunkSize));
+  // Chunks are independent, so they run in small concurrent groups rather than one at a time.
   const output = [];
-  for (let start = 0; start < uniqueIds.length; start += chunkSize) {
-    const chunk = uniqueIds.slice(start, start + chunkSize);
-    output.push(...await allRows(() => makeQuery(chunk)));
+  for (let start = 0; start < chunks.length; start += 6) {
+    const results = await Promise.all(chunks.slice(start, start + 6).map((chunk) => allRows(() => makeQuery(chunk))));
+    for (const list of results) output.push(...list);
   }
   return output;
 }
 
-async function resolveScope(main, clothing) {
+function resolveScope(main, clothing) {
+  return cached('org2:scope', SCOPE_TTL_MS, () => loadScope(main, clothing));
+}
+
+async function loadScope(main, clothing) {
   const [centralRows, remoteOrg] = await Promise.all([
     rows(main.from('organizations').select('id,short_code,name,description,is_active').eq('short_code', CENTRAL_SHORT_CODE).limit(1)),
     clothing.from('organizations').select('org_id,org_name,org_type,status').ilike('org_name', CLOTHING_ORG_NAME).maybeSingle(),
@@ -93,7 +111,11 @@ function paginate(list, query, maxLimit = 100) {
   return { count: list.length, data: list.slice((page - 1) * limit, page * limit) };
 }
 
-async function catalog(db, scope) {
+function catalog(db, scope) {
+  return cached(`org2:${scope.remoteId}:catalog`, DATA_TTL_MS, () => buildCatalog(db, scope));
+}
+
+async function buildCatalog(db, scope) {
   const [products, categories, suppliers] = await Promise.all([
     allRows(() => db.from('products').select('*').eq('org_id', scope.remoteId).order('created_at', { ascending: false })),
     allRows(() => db.from('categories').select('*').eq('org_id', scope.remoteId)),
@@ -135,7 +157,11 @@ async function catalog(db, scope) {
   return { products: normalized, categories, suppliers, inventoryRows, productRows: products };
 }
 
-async function transactionsData(db, scope, catalogData) {
+function transactionsData(db, scope, catalogData) {
+  return cached(`org2:${scope.remoteId}:transactions`, DATA_TTL_MS, () => buildTransactionsData(db, scope, catalogData));
+}
+
+async function buildTransactionsData(db, scope, catalogData) {
   const txRows = await allRows(() => db.from('transactions').select('*').eq('org_id', scope.remoteId).order('txn_datetime', { ascending: false }));
   const txnIds = txRows.map((t) => t.transaction_id).filter(Boolean);
   const customerIds = [...new Set(txRows.map((t) => t.customer_id).filter(Boolean))];
@@ -335,6 +361,18 @@ async function activity(db, scope) {
   return [...audits, ...adjustments, ...sales].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
 }
 
+function purchaseOrdersFor(db, scope) {
+  return cached(`org2:${scope.remoteId}:purchase_orders`, DATA_TTL_MS, () => allRows(() => db.from('purchase_orders').select('*').eq('org_id', scope.remoteId)));
+}
+
+function customersFor(db, scope) {
+  return cached(`org2:${scope.remoteId}:customers`, DATA_TTL_MS, () => allRows(() => db.from('customers').select('*').eq('org_id', scope.remoteId)));
+}
+
+function reportFor(db, scope, catalogData, txData) {
+  return cached(`org2:${scope.remoteId}:report`, DATA_TTL_MS, async () => buildReport(db, scope, catalogData, txData, await purchaseOrdersFor(db, scope)));
+}
+
 async function buildReport(db, scope, catalogData, txData, purchaseRows) {
   const tx = txData.transactions;
   const completed = tx.filter((t) => String(t.status).toLowerCase() === 'completed');
@@ -466,23 +504,22 @@ export default async function handler(req, res) {
       return send(res, 200, { total_count: list.length, total_amount: sum(list), completed_count: completed.length, completed_amount: sum(completed), pending_count: pending.length, pending_amount: sum(pending), refunded_count: refunded.length, refunded_amount: sum(refunded) });
     }
     if (resource === 'customer-kpis') {
-      const customerRows = await allRows(() => clothing.from('customers').select('*').eq('org_id', scope.remoteId));
+      const customerRows = await customersFor(clothing, scope);
       const cutoff = Date.now() - 30 * 86400000;
       const active = new Set(txData.transactions.filter((t) => String(t.status).toLowerCase() === 'completed' && new Date(t.transaction_date).getTime() >= cutoff).map((t) => t.customer_id).filter(Boolean));
       const spent = txData.transactions.filter((t) => t.status === 'completed').reduce((sum, t) => sum + number(t.total_amount), 0);
       return send(res, 200, { total: customerRows.length, new_30d: customerRows.filter((c) => new Date(c.registration_date || c.created_at).getTime() >= cutoff).length, active_30d: active.size, avg_lifetime: customerRows.length ? spent / customerRows.length : 0, vip: customerRows.filter((c) => String(c.segment || '').toLowerCase() === 'vip').length });
     }
     if (resource === 'reports' || resource === 'summary') {
-      const purchaseOrders = await allRows(() => clothing.from('purchase_orders').select('*').eq('org_id', scope.remoteId));
-      return send(res, 200, await buildReport(clothing, scope, catalogData, txData, purchaseOrders));
+      return send(res, 200, await reportFor(clothing, scope, catalogData, txData));
     }
     if (resource === 'overview') {
-      const [staffRows, customerRows, purchaseOrders] = await Promise.all([
+      const [staffRows, customerRows, purchaseOrders, report] = await Promise.all([
         staff(clothing, scope, { page: 1, limit: 1 }),
-        allRows(() => clothing.from('customers').select('*').eq('org_id', scope.remoteId)),
-        allRows(() => clothing.from('purchase_orders').select('*').eq('org_id', scope.remoteId)),
+        customersFor(clothing, scope),
+        purchaseOrdersFor(clothing, scope),
+        reportFor(clothing, scope, catalogData, txData),
       ]);
-      const report = await buildReport(clothing, scope, catalogData, txData, purchaseOrders);
       return send(res, 200, await overview(clothing, scope, catalogData, txData, staffRows, customerRows, purchaseOrders, report));
     }
     return send(res, 404, { error: 'Unknown Clothing organization resource.' });

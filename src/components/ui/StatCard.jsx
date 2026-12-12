@@ -8,21 +8,25 @@ const ICON_TONES = {
   green: 'bg-success-soft text-success',
   amber: 'bg-warning-soft text-warning',
 }
+const ACCENTS = { blue: 'bg-brand', violet: 'bg-violet', green: 'bg-success', amber: 'bg-warning' }
 
-// KPI card: icon chip + badge on top, big value, muted label.
+// KPI card: tinted icon chip + badge on top, big tabular value, muted label, thin accent on hover.
 export default function StatCard({ icon: Icon, tone = 'blue', badge, badgeTone = 'neutral', value, label, loading }) {
   return (
-    <Card className="flex flex-col gap-2.5 p-4">
+    <Card className="group relative flex flex-col gap-3 overflow-hidden p-4 transition-shadow hover:shadow-lift">
+      <span aria-hidden className={cn('absolute inset-x-0 top-0 h-0.5 origin-left scale-x-0 transition-transform duration-300 group-hover:scale-x-100', ACCENTS[tone])} />
       <div className="flex items-start justify-between">
-        <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg', ICON_TONES[tone])}>
-          {Icon && <Icon size={16} />}
+        <div className={cn('flex h-9 w-9 items-center justify-center rounded-xl', ICON_TONES[tone])}>
+          {Icon && <Icon size={17} />}
         </div>
         {badge && <Badge tone={badgeTone}>{badge}</Badge>}
       </div>
-      {loading
-        ? <div className="h-[26px] w-24 animate-pulse rounded bg-line" />
-        : <p className="text-[22px] leading-none text-ink">{value}</p>}
-      <p className="text-[11px] text-ink-muted">{label}</p>
+      <div>
+        {loading
+          ? <div className="skeleton h-[26px] w-24 rounded" />
+          : <p className="text-[24px] font-bold leading-none tracking-tight text-ink tabular-nums">{value}</p>}
+        <p className="mt-1.5 text-[11px] text-ink-muted">{label}</p>
+      </div>
     </Card>
   )
 }
