@@ -12,7 +12,7 @@ import { EmptyState } from '../components/ui/States'
 import useQuery from '../hooks/useQuery'
 import useDebounce from '../hooks/useDebounce'
 import { cleanSearch } from '../lib/db'
-import { org1Api } from '../lib/org1Api'
+import { companyOrgApi } from '../lib/companyOrgApi'
 import { formatShortDateTime, num } from '../lib/format'
 
 const PAGE = 10
@@ -30,16 +30,19 @@ export default function Users() {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('all')
   const [status, setStatus] = useState('all')
+  const [org, setOrg] = useState('all')
+  const orgs = useQuery(() => companyOrgApi('organizations'), [])
   const [page, setPage] = useState(1)
   const q = useDebounce(cleanSearch(search))
-  const list = useQuery(() => org1Api('staff', { page, limit: PAGE, search: q, role, status }), [page, q, role, status])
+  const list = useQuery(() => companyOrgApi('staff', { organizationId: org, page, limit: PAGE, search: q, role, status }), [page, q, role, status, org])
   const summary = list.data?.summary
   const change = (setter) => (value) => { setter(value); setPage(1) }
-  const hasFilters = Boolean(search || role !== 'all' || status !== 'all')
+  const hasFilters = Boolean(search || role !== 'all' || status !== 'all' || org !== 'all')
   const roles = summary?.roles ?? []
 
   const columns = [
     { key: 'staff_code', header: 'Staff ID', render: (person) => person.staff_code || '—' },
+    { key: 'organization_name', header: 'Organization', render: (person) => person.organization_name || '—' },
     { key: 'name', header: 'Name / email', render: (person) => (
       <div className="flex items-center gap-2.5"><Avatar name={person.full_name || person.email} />
         <div className="leading-tight"><p className="text-[12px] text-ink">{person.full_name}</p><p className="text-[10px] text-ink-muted">{person.email || 'No email recorded'}</p></div>
@@ -54,7 +57,7 @@ export default function Users() {
   return (
     <>
       <PageHeader crumb="People / Users & Staff" title="Users & staff"
-        description="Live staff records from P Retail Co. - Electronics in Organization 1. This view is read-only; login accounts and Super Admin permissions remain managed by the Super Admin identity system." />
+        description="Live staff records from connected organization systems. This view is read-only; Super Admin identity and permissions remain managed centrally." />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi icon={UsersIcon} tone="bg-brand-soft text-brand" value={summary?.total} label="Total staff records" loading={list.loading} />
@@ -64,15 +67,16 @@ export default function Users() {
       </div>
 
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search staff name, email, or ID…"
-        hasFilters={hasFilters} onClear={() => { setSearch(''); setRole('all'); setStatus('all'); setPage(1) }}
+        hasFilters={hasFilters} onClear={() => { setSearch(''); setRole('all'); setStatus('all'); setOrg('all'); setPage(1) }}
         selects={[
+          { label: 'Organization', value: org, onChange: change(setOrg), options: [['all', 'All organizations'], ...((orgs.data?.data ?? []).map((o) => [o.id, o.name]))] },
           { label: 'Role', value: role, onChange: change(setRole), options: [['all', 'All roles'], ...roles.map((value) => [value, value])] },
           { label: 'Status', value: status, onChange: change(setStatus), options: [['all', 'All statuses'], ['active', 'Active'], ['inactive', 'Inactive']] },
         ]} />
 
       <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload}
-        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No staff match your filters' : 'No Organization 1 staff records yet'}
-          message="Staff records will appear here automatically when they are added to the Organization 1 staff table." />}
+        empty={<EmptyState icon={UsersIcon} title={hasFilters ? 'No staff match your filters' : 'No staff records yet'}
+          message="Staff records from connected organizations will appear here automatically." />}
         footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count ?? 0} onPage={setPage} />} />
     </>
   )
