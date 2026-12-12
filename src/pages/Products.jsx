@@ -45,13 +45,6 @@ export default function Products() {
   const [page, setPage] = useState(1);
   const [viewProduct, setViewProduct] = useState(null);
   const q = useDebounce(cleanSearch(search));
-  const productSummary = list.data?.summary || {};
-  const stockMix = [
-    { label: "In stock", value: Number(productSummary.in_stock || 0), className: "bg-success" },
-    { label: "Low stock", value: Number(productSummary.low_stock || 0), className: "bg-warning" },
-    { label: "Out of stock", value: Number(productSummary.out_of_stock || 0), className: "bg-danger" },
-  ];
-  const stockMixTotal = stockMix.reduce((sum, item) => sum + item.value, 0);
 
   const orgs = useQuery(() => companyOrgApi("organizations"), []);
   const cats = useQuery(async () => companyOrgApi("categories"), []);
@@ -76,6 +69,26 @@ export default function Products() {
       }),
     [q, category, stock, lifecycle, page, org],
   );
+
+  const productSummary = list.data?.summary || {};
+  const stockMix = [
+    {
+      label: "In stock",
+      value: Number(productSummary.in_stock || 0),
+      className: "bg-success",
+    },
+    {
+      label: "Low stock",
+      value: Number(productSummary.low_stock || 0),
+      className: "bg-warning",
+    },
+    {
+      label: "Out of stock",
+      value: Number(productSummary.out_of_stock || 0),
+      className: "bg-danger",
+    },
+  ];
+  const stockMixTotal = stockMix.reduce((sum, item) => sum + item.value, 0);
 
   const reset = () => {
     setSearch("");
@@ -194,16 +207,70 @@ export default function Products() {
         })}
       </div>
       <Card className="flex flex-col gap-3 p-4">
-        <CardHeader title="Catalog availability" subtitle="Product counts grouped by current inventory status across connected organizations" />
-        {list.loading ? <div className="skeleton h-16 rounded-lg" /> : list.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-3 text-center text-[11px] text-danger">Catalog availability could not be loaded. Check the table error below and retry.</p> : stockMixTotal > 0 ? <>
-          <div className="flex h-3 overflow-hidden rounded-full bg-surface" role="img" aria-label={stockMix.map((item) => `${item.label}: ${item.value}`).join(", ")}>
-            {stockMix.filter((item) => item.value > 0).map((item) => <span key={item.label} className={item.className} style={{ width: `${item.value / stockMixTotal * 100}%` }} />)}
-          </div>
-          <div className="grid grid-cols-3 gap-2">{stockMix.map((item) => <div key={item.label} className="rounded-lg bg-surface px-3 py-2"><p className="flex items-center gap-1.5 text-[10px] text-ink-muted"><i className={`h-2 w-2 rounded-full ${item.className}`} />{item.label}</p><p className="mt-1 text-[16px] font-bold text-ink tabular-nums">{num(item.value)}</p><p className="text-[9px] text-ink-faint">{stockMixTotal ? `${(item.value / stockMixTotal * 100).toFixed(1)}% of products` : "—"}</p></div>)}</div>
-        </> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">No product availability summary is available.</p>}
+        <CardHeader
+          title="Catalog availability"
+          subtitle="Product counts grouped by current inventory status across connected organizations"
+        />
+        {list.loading ? (
+          <div className="skeleton h-16 rounded-lg" />
+        ) : list.error ? (
+          <p
+            role="alert"
+            className="rounded-lg bg-danger-soft px-3 py-3 text-center text-[11px] text-danger"
+          >
+            Catalog availability could not be loaded. Check the table error
+            below and retry.
+          </p>
+        ) : stockMixTotal > 0 ? (
+          <>
+            <div
+              className="flex h-3 overflow-hidden rounded-full bg-surface"
+              role="img"
+              aria-label={stockMix
+                .map((item) => `${item.label}: ${item.value}`)
+                .join(", ")}
+            >
+              {stockMix
+                .filter((item) => item.value > 0)
+                .map((item) => (
+                  <span
+                    key={item.label}
+                    className={item.className}
+                    style={{ width: `${(item.value / stockMixTotal) * 100}%` }}
+                  />
+                ))}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {stockMix.map((item) => (
+                <div
+                  key={item.label}
+                  className="rounded-lg bg-surface px-3 py-2"
+                >
+                  <p className="flex items-center gap-1.5 text-[10px] text-ink-muted">
+                    <i className={`h-2 w-2 rounded-full ${item.className}`} />
+                    {item.label}
+                  </p>
+                  <p className="mt-1 text-[16px] font-bold text-ink tabular-nums">
+                    {num(item.value)}
+                  </p>
+                  <p className="text-[9px] text-ink-faint">
+                    {stockMixTotal
+                      ? `${((item.value / stockMixTotal) * 100).toFixed(1)}% of products`
+                      : "—"}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">
+            No product availability summary is available.
+          </p>
+        )}
       </Card>
       <p className="-mt-2 text-[11px] text-ink-muted">
-        Counts are products, based on current stock and each product’s reorder threshold. Inventory is read from each connected organization database.
+        Counts are products, based on current stock and each product’s reorder
+        threshold. Inventory is read from each connected organization database.
       </p>
 
       <FilterBar
