@@ -1,6 +1,7 @@
 import { org1Api } from './org1Api'
 import { org2Api } from './org2Api'
 import { cachedGet, makeKey, peekCache } from './apiCache'
+import { selectAggregatedRows } from './companyRows'
 
 const SOURCES = [
   { key: 'organization_1', api: org1Api },
@@ -248,9 +249,10 @@ async function loadCompanyOrg(resource, params = {}) {
     })),
   ])
   const summary = mergeSummary(summaries)
-  const data = resource === 'dashboard-transactions' && params.limit
-    ? rows.slice(0, Math.max(1, Number(params.limit)))
-    : rows.slice((page - 1) * limit, page * limit)
+  // The monthly chart consumes the complete date-filtered transaction set.
+  // Do not apply the generic default page size (10) unless the caller explicitly
+  // requested pagination; otherwise older months silently appear as zero.
+  const data = selectAggregatedRows(resource, params, rows, page, limit)
   return { count: rows.length, data, summary, warnings }
 }
 

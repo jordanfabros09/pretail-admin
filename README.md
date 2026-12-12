@@ -5,7 +5,7 @@ built from the Figma file *MIDTERM-TERMPROJECT*. **React + Vite + Tailwind CSS**
 Storage, Edge Functions) behind it, deployable to **Vercel**.
 
 ## Quick start (about 20 minutes)
-1. Install **Node.js 20.19+ or 22.12+** and VS Code.
+1. Install **Node.js 22.22.2+ (recommended)** and VS Code. The locked development/test dependencies declare newer Node engine requirements than the older 22.16 runtime used in the build workspace.
 2. Create the database: follow **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)** (new Supabase project → paste `supabase/setup_all.sql` → create your admin user).
 3. Copy `.env.example` to `.env` and paste your Supabase URL and **anon** key.
 4. In a terminal in this folder: `npm install` then `npm run dev`, and open http://localhost:5173.
@@ -20,8 +20,10 @@ Storage, Edge Functions) behind it, deployable to **Vercel**.
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Symptom → fix, grouped by area |
 
 ## Screens (all connected to the database)
-Login · Dashboard · Organizations (+ detail with 7 tabs) · Products (+ CSV import) · Users & Staff · Customers · Transactions (+ record sale, refund)
-· Inventory (+ stock history) · Reports (consolidated / sales / inventory, CSV + print) · Activity & audit logs · System settings · Profile (photo, password, 2FA).
+Login · Dashboard · Organizations (+ detail with organization analytics) · Products (+ CSV import) · Users & Staff · Customers · Transactions (+ record sale, refund)
+· Inventory (+ stock history) · Suppliers · Purchases · Reports (consolidated / sales / inventory, CSV + print) · Activity & audit logs · System settings · Profile (photo, password, 2FA).
+
+The Super Admin interface includes Light, Dark, and System appearance modes. Choose the theme from the top bar or System Settings → Appearance; the preference is saved locally in that browser and does not alter shared organization settings.
 
 ## How security works
 - **Row Level Security** on every table; signed-out visitors can read nothing; only an active **Super Admin** can read or change company data.

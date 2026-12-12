@@ -20,6 +20,13 @@ const safeSearch = (value) =>
     .trim()
     .slice(0, 100);
 
+function nextDayStartIso(dateValue) {
+  const date = new Date(`${dateValue}T00:00:00+08:00`);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString();
+}
+
 // Created once per warm instance instead of on every request.
 let sharedClients;
 function clients() {
@@ -338,8 +345,11 @@ async function transactions(db, query) {
     .select("*", { count: "exact" })
     .eq("organization_id", ORG1_ID);
 
-  if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00`);
-  if (query.to) q = q.lt("transaction_date", `${query.to}T23:59:59.999`);
+  if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00+08:00`);
+  if (query.to) {
+    const endExclusive = nextDayStartIso(query.to);
+    if (endExclusive) q = q.lt("transaction_date", endExclusive);
+  }
   if (query.status && query.status !== "all") q = q.eq("status", query.status);
 
   const search = safeSearch(query.search);
@@ -753,19 +763,30 @@ async function dashboardTransactions(db, query) {
       .select("id,transaction_no,transaction_date,total_amount,status")
       .eq("organization_id", ORG1_ID);
 
-    if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00`);
-    if (query.to) q = q.lt("transaction_date", `${query.to}T23:59:59.999`);
+    if (query.from) q = q.gte("transaction_date", `${query.from}T00:00:00+08:00`);
+    // Use the next day's midnight as an exclusive upper bound so the complete
+    // selected end date is included, including fractional-second timestamps.
+    if (query.to) {
+      const endExclusive = nextDayStartIso(query.to);
+      if (endExclusive) q = q.lt("transaction_date", endExclusive);
+    }
 
     return q.order("transaction_date", { ascending: false });
   };
 
-  const limit = query.limit
-    ? Math.min(100, Math.max(1, Number(query.limit)))
-    : null;
-  const list = limit
-    ? await rows(buildQuery().limit(limit))
-    : await allRows(buildQuery);
+  // A dated chart query is paginated by companyOrgApi. Return the real total
+  // count with each page instead of truncating it to the first 100 rows.
+  if (query.from || query.to || query.page) {
+    const list = await allRows(buildQuery);
+    const page = Math.max(1, Number(query.page || 1));
+    const limit = Math.min(5000, Math.max(1, Number(query.limit || list.length || 1)));
+    return { count: list.length, data: list.slice((page - 1) * limit, page * limit) };
+  }
 
+  // For the unfiltered recent-activity widget, fetching only the requested
+  // newest rows is sufficient and avoids downloading the entire history.
+  const limit = query.limit ? Math.min(100, Math.max(1, Number(query.limit))) : null;
+  const list = limit ? await rows(buildQuery().limit(limit)) : await allRows(buildQuery);
   return { count: list.length, data: list };
 }
 
@@ -974,8 +995,11 @@ export default async function handler(req, res) {
           .select("id,total_amount,status,transaction_date")
           .eq("organization_id", ORG1_ID);
 
-        if (q.from) tq = tq.gte("transaction_date", `${q.from}T00:00:00`);
-        if (q.to) tq = tq.lt("transaction_date", `${q.to}T23:59:59.999`);
+        if (q.from) tq = tq.gte("transaction_date", `${q.from}T00:00:00+08:00`);
+        if (q.to) {
+          const endExclusive = nextDayStartIso(q.to);
+          if (endExclusive) tq = tq.lt("transaction_date", endExclusive);
+        }
 
         const tx = await allRows(() => tq);
 

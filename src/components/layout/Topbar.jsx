@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
-import { Menu, Search } from 'lucide-react'
+import { Menu } from 'lucide-react'
 import NotificationBell from '../NotificationBell'
+import ThemeModeMenu from './ThemeModeMenu'
 import { useSettings } from '../../context/SettingsContext'
 import { ROLE_LABELS } from '../../lib/format'
 
@@ -13,7 +14,7 @@ export default function Topbar({ title, profile, onMenu }) {
   const { settings } = useSettings()
   const name = profile?.full_name || profile?.email || 'Super Admin'
   return (
-    <header className="flex h-[76px] shrink-0 items-center justify-between gap-3 sticky top-0 z-20 border-b border-line bg-white/90 px-4 backdrop-blur sm:px-7">
+    <header className="sticky top-0 z-20 flex h-[72px] shrink-0 items-center justify-between gap-3 border-b border-line bg-panel/90 px-4 backdrop-blur-xl sm:px-7">
       <div className="flex min-w-0 items-center gap-3">
         <button onClick={onMenu} aria-label="Open menu" className="rounded-md p-1.5 text-ink-2 hover:bg-surface lg:hidden"><Menu size={20} /></button>
         <div className="min-w-0 leading-tight">
@@ -23,13 +24,7 @@ export default function Topbar({ title, profile, onMenu }) {
       </div>
 
       <div className="flex items-center gap-3">
-        {/* Global search UI is in place; it is wired to real data in a later stage. */}
-        <label className="relative hidden h-[38px] w-[250px] items-center gap-2 rounded-lg border border-line bg-surface px-3 md:flex">
-          <Search size={16} className="text-ink-2" />
-          <input placeholder="Search records, IDs, people…" aria-label="Global search"
-            className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-ink-faint" />
-          <span className="text-[10px] text-ink-faint">⌘K</span>
-        </label>
+        <ThemeModeMenu />
         <NotificationBell />
         <Link to="/profile" className="flex items-center gap-2.5 rounded-lg p-1 hover:bg-surface" aria-label="Open my profile">
           {profile?.avatar_url

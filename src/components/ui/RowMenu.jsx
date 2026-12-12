@@ -18,7 +18,7 @@ export default function RowMenu({ items, label = 'More actions' }) {
       <button onClick={(e) => { e.stopPropagation(); setOpen((o) => !o) }} aria-label={label} aria-haspopup="menu" aria-expanded={open}
         className="rounded-md p-1.5 text-ink-muted hover:bg-surface hover:text-ink"><MoreHorizontal size={16} /></button>
       {open && (
-        <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-lg border border-line bg-white py-1 shadow-modal">
+        <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-lg border border-line bg-panel py-1 shadow-modal">
           {items.map((it) => (
             <button key={it.label} role="menuitem" onClick={(e) => { e.stopPropagation(); setOpen(false); it.onClick() }}
               className={cn('flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-surface', it.danger ? 'text-danger' : 'text-ink-2')}>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronRight, Building2, Package, Users, ContactRound, BadgeDollarSign, FileText, Boxes, Truck, ClipboardList, History } from 'lucide-react'
+import { ChevronRight, Building2, Package, Users, ContactRound, BadgeDollarSign, FileText, Boxes, Truck, ClipboardList, History, CheckCircle2, AlertTriangle, XCircle, Clock3, ShoppingBag, UserRoundCheck, CreditCard, RotateCcw } from 'lucide-react'
 import Card, { CardHeader } from '../components/ui/Card'
 import Button from '../components/ui/Button'
 import Badge from '../components/ui/Badge'
@@ -15,11 +15,13 @@ import { org2Api } from '../lib/org2Api'
 import { overviewCalls } from '../lib/prefetchOrganization'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatShortDateTime, money, moneyCompact, num } from '../lib/format'
+import { buildMonthlySalesRows, firstDayOfMonthOffset } from '../lib/monthlySales'
+import { localISO } from '../lib/dates'
 import { StockBadge } from '../components/ui/Badges'
 
 const BASE_TABS = ['Overview', 'Products', 'Staff', 'Customers', 'Suppliers', 'Transactions', 'Inventory', 'Reports']
 const CLOTHING_TABS = [...BASE_TABS, 'Purchases', 'Activity']
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => localISO()
 const listData = (response) => Array.isArray(response?.data) ? response.data : []
 
 function Metric({ icon: Icon, label, value, note }) {
@@ -32,10 +34,43 @@ function Metric({ icon: Icon, label, value, note }) {
   )
 }
 
+const METRIC_TONES = {
+  blue: 'bg-brand-wash text-brand',
+  green: 'bg-success-soft text-success',
+  amber: 'bg-warning-soft text-warning',
+  red: 'bg-danger-soft text-danger',
+  violet: 'bg-violet-soft text-violet',
+  neutral: 'bg-surface text-ink-muted',
+}
+
+function InsightGrid({ items, className = '' }) {
+  return (
+    <div className={`grid grid-cols-2 gap-3 xl:grid-cols-4 ${className}`}>
+      {items.map((item) => <Card key={item.label} className="flex min-w-0 items-center gap-3 p-3.5">
+        <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${METRIC_TONES[item.tone || 'blue']}`}>
+          {item.Icon ? <item.Icon size={16} /> : <span className="text-[13px] font-bold">{item.label.slice(0, 1)}</span>}
+        </span>
+        <span className="min-w-0"><b className="block truncate text-[18px] leading-tight text-ink tabular-nums">{item.value}</b><span className="block truncate text-[10px] text-ink-muted">{item.label}</span>{item.note && <span className="block truncate text-[9px] text-ink-faint">{item.note}</span>}</span>
+      </Card>)}
+    </div>
+  )
+}
+
+function DistributionBar({ items }) {
+  const total = items.reduce((sum, item) => sum + Number(item.value || 0), 0)
+  return <div className="space-y-2.5">
+    <div className="flex h-2 overflow-hidden rounded-full bg-surface">
+      {items.filter((item) => Number(item.value) > 0).map((item) => <span key={item.label} className={`h-full ${item.bar}`} style={{ width: `${Number(item.value) / Math.max(total, 1) * 100}%` }} title={`${item.label}: ${num(item.value)}`} />)}
+    </div>
+    <div className="flex flex-wrap gap-x-4 gap-y-1.5">{items.map((item) => <span key={item.label} className="inline-flex items-center gap-1.5 text-[10px] text-ink-muted"><i className={`h-2 w-2 rounded-full ${item.bar}`} />{item.label} <b className="text-ink">{num(item.value)}</b></span>)}</div>
+  </div>
+}
+
 export default function OrganizationDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const [tab, setTab] = useState('Overview')
+  const [monthlyMonths, setMonthlyMonths] = useState(60)
 
   // The directory is usually already cached (Organizations page / Dashboard), so the page can open instantly.
   const peekDirectory = () => {
@@ -62,10 +97,11 @@ export default function OrganizationDetail() {
     loader: () => dataApi ? dataApi(resource, params) : Promise.resolve(null),
     peek: () => dataApi ? dataApi.peek(resource, params) : undefined,
   })
-  const [overviewCall, yearCall, inventoryCall, transactionsCall] = overviewCalls().map(([resource, params]) => call(resource, params))
+  const [overviewCall, , inventoryCall, transactionsCall] = overviewCalls().map(([resource, params]) => call(resource, params))
+  const historyCall = call('dashboard-transactions', { from: firstDayOfMonthOffset(monthlyMonths - 1), to: today() })
 
   const overview = useQuery(overviewCall.loader, [id, sourceKey], { peek: overviewCall.peek, enabled: needs('Overview') })
-  const yearTransactions = useQuery(yearCall.loader, [id, sourceKey], { peek: yearCall.peek, enabled: needs('Overview') })
+  const historyTransactions = useQuery(historyCall.loader, [id, sourceKey, monthlyMonths], { peek: historyCall.peek, enabled: needs('Overview') })
   const inventory = useQuery(inventoryCall.loader, [id, sourceKey], { peek: inventoryCall.peek, enabled: needs('Overview', 'Inventory') })
   const transactions = useQuery(transactionsCall.loader, [id, sourceKey], { peek: transactionsCall.peek, enabled: needs('Overview', 'Transactions') })
   const productsCall = call('products', { page: 1, limit: 100 })
@@ -74,10 +110,14 @@ export default function OrganizationDetail() {
   const staff = useQuery(staffCall.loader, [id, sourceKey], { peek: staffCall.peek, enabled: needs('Staff') })
   const customersCall = call('customers', { page: 1, limit: 100 })
   const customers = useQuery(customersCall.loader, [id, sourceKey], { peek: customersCall.peek, enabled: needs('Customers') })
+  const customerKpisCall = call('customer-kpis')
+  const customerKpis = useQuery(customerKpisCall.loader, [id, sourceKey], { peek: customerKpisCall.peek, enabled: needs('Customers') })
+  const transactionKpisCall = call('transaction-kpis')
+  const transactionKpis = useQuery(transactionKpisCall.loader, [id, sourceKey], { peek: transactionKpisCall.peek, enabled: needs('Overview', 'Transactions') })
   const suppliersCall = call('suppliers', { page: 1, limit: 100 })
   const suppliers = useQuery(suppliersCall.loader, [id, sourceKey], { peek: suppliersCall.peek, enabled: needs('Suppliers') })
   const reportsCall = call('reports')
-  const reports = useQuery(reportsCall.loader, [id, sourceKey], { peek: reportsCall.peek, enabled: needs('Reports') })
+  const reports = useQuery(reportsCall.loader, [id, sourceKey], { peek: reportsCall.peek, enabled: needs('Reports', 'Purchases') })
   const isClothing = sourceKey === 'organization_2'
   const purchasesCall = { loader: () => org2Api('purchases', { page: 1, limit: 100 }), peek: () => org2Api.peek('purchases', { page: 1, limit: 100 }) }
   const purchases = useQuery(purchasesCall.loader, [id, sourceKey], { peek: purchasesCall.peek, enabled: isClothing && visited.has('Purchases') })
@@ -97,23 +137,16 @@ export default function OrganizationDetail() {
   const inventoryRows = listData(inventory.data)
   const purchaseRows = listData(purchases.data)
   const activityRows = listData(activity.data)
-  const monthlyRows = useMemo(() => {
-    const sums = new Map()
-    for (const row of listData(yearTransactions.data)) {
-      if (row.status !== 'completed') continue
-      const key = String(row.transaction_date || '').slice(0, 7)
-      if (!/^\d{4}-\d{2}$/.test(key)) continue
-      sums.set(key, (sums.get(key) || 0) + Number(row.total_amount || 0))
-    }
-    return Array.from({ length: 8 }, (_, index) => {
-      const date = new Date()
-      date.setDate(1)
-      date.setMonth(date.getMonth() - (7 - index))
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-      return { month: `${key}-01`, net_sales: sums.get(key) || 0 }
-    })
-  }, [yearTransactions.data])
-  const hasSales = listData(yearTransactions.data).some((row) => row.status === 'completed')
+  const monthlyRows = useMemo(
+    () => buildMonthlySalesRows(listData(historyTransactions.data), monthlyMonths),
+    [historyTransactions.data, monthlyMonths],
+  )
+  const hasSales = monthlyRows.some((row) => Number(row.net_sales) > 0)
+  const productSummary = products.data?.summary || {}
+  const staffSummary = staff.data?.summary || {}
+  const customerSummary = customerKpis.data || {}
+  const transactionSummary = transactionKpis.data || {}
+  const reportSummary = reports.data || {}
 
   if (directory.loading) return <Spinner label="Loading organization directory…" />
   if (directory.error) return <ErrorState message={directory.error} onRetry={directory.reload} />
@@ -232,8 +265,8 @@ export default function OrganizationDetail() {
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card className="flex flex-col gap-3 p-[18px]">
-              <CardHeader title={`${organization.name} sales`} subtitle="Monthly completed sales · current year" />
-              {yearTransactions.loading ? <Spinner /> : yearTransactions.error ? <ErrorState message={yearTransactions.error} onRetry={yearTransactions.reload} /> : hasSales ? <SalesBars data={monthlyRows} height={190} /> : <EmptyState icon={BadgeDollarSign} title="No completed sales yet" message="The monthly sales chart will appear when completed transactions are recorded." />}
+              <CardHeader title={`${organization.name} sales`} subtitle={`Monthly completed sales · last ${monthlyMonths === 12 ? '12 months' : monthlyMonths === 36 ? '3 years' : '5 years'}`} action={<div className="flex flex-wrap items-center justify-end gap-1.5">{[12, 36, 60].map((months) => <button key={months} type="button" onClick={() => setMonthlyMonths(months)} aria-pressed={monthlyMonths === months} className={`rounded-md border px-2.5 py-1 text-[10px] font-semibold transition-colors ${monthlyMonths === months ? 'border-brand bg-brand-soft text-brand' : 'border-line text-ink-muted hover:bg-surface'}`}>{months === 12 ? '1Y' : months === 36 ? '3Y' : '5Y'}</button>)}</div>} />
+              {historyTransactions.loading ? <Spinner /> : historyTransactions.error ? <ErrorState message={historyTransactions.error} onRetry={historyTransactions.reload} /> : hasSales ? <SalesBars data={monthlyRows} height={190} /> : <EmptyState icon={BadgeDollarSign} title="No completed sales yet" message="The monthly sales chart will appear when completed transactions are recorded." />}
             </Card>
             <Card className="flex flex-col gap-3 p-[18px]">
               <CardHeader title="Inventory alerts" subtitle="Items at or below their reorder thresholds" />
@@ -247,14 +280,84 @@ export default function OrganizationDetail() {
         </>
       ))}
 
-      {tab === 'Products' && <DataTable columns={productColumns} rows={productRows} loading={products.loading} error={products.error} onRetry={products.reload} empty={<EmptyState icon={Package} title="No products yet" message="Product records will appear here when added to the organization's catalog." />} />}
-      {tab === 'Staff' && <DataTable columns={staffColumns} rows={staffRows} loading={staff.loading} error={staff.error} onRetry={staff.reload} empty={<EmptyState icon={Users} title="No staff yet" message="Staff records will appear here when they are added to this organization." />} />}
-      {tab === 'Customers' && <DataTable columns={customerColumns} rows={customerRows} loading={customers.loading} error={customers.error} onRetry={customers.reload} empty={<EmptyState icon={ContactRound} title="No customers yet" message="Customer records will appear here when they are added to this organization." />} />}
-      {tab === 'Suppliers' && <DataTable columns={supplierColumns} rows={supplierRows} loading={suppliers.loading} error={suppliers.error} onRetry={suppliers.reload} empty={<EmptyState icon={Truck} title="No suppliers yet" message="Supplier records will appear here when they are added to this organization." />} />}
-      {tab === 'Transactions' && <DataTable columns={transactionColumns} rows={transactionRows} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="Sales transactions will appear here when available." />} />}
-      {tab === 'Inventory' && <DataTable columns={inventoryColumns} rows={inventoryRows} loading={inventory.loading} error={inventory.error} onRetry={inventory.reload} empty={<EmptyState icon={Boxes} title="No inventory records yet" message="Inventory records will appear here when available." />} />}
-      {tab === 'Purchases' && <DataTable columns={purchaseColumns} rows={purchaseRows} loading={purchases.loading} error={purchases.error} onRetry={purchases.reload} empty={<EmptyState icon={ClipboardList} title="No purchase orders yet" message="Clothing purchase orders will appear here when recorded." />} />}
-      {tab === 'Activity' && <DataTable columns={activityColumns} rows={activityRows} loading={activity.loading} error={activity.error} onRetry={activity.reload} empty={<EmptyState icon={History} title="No activity records yet" message="Audit events and stock movements will appear here when recorded." />} />}
+      {tab === 'Products' && <>
+        <InsightGrid items={[
+          { label: 'Products in catalog', value: num(productSummary.total ?? products.data?.count ?? 0), Icon: Package, tone: 'blue' },
+          { label: 'In stock', value: num(productSummary.in_stock ?? 0), Icon: CheckCircle2, tone: 'green' },
+          { label: 'Low stock', value: num(productSummary.low_stock ?? 0), Icon: AlertTriangle, tone: 'amber' },
+          { label: 'Out of stock', value: num(productSummary.out_of_stock ?? 0), Icon: XCircle, tone: 'red' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Catalog stock mix" subtitle="Product availability across the organization" /><div className="mt-4"><DistributionBar items={[{ label: 'In stock', value: productSummary.in_stock, bar: 'bg-success' }, { label: 'Low stock', value: productSummary.low_stock, bar: 'bg-warning' }, { label: 'Out of stock', value: productSummary.out_of_stock, bar: 'bg-danger' }]} /></div></Card>
+        <DataTable columns={productColumns} rows={productRows} loading={products.loading} error={products.error} onRetry={products.reload} empty={<EmptyState icon={Package} title="No products yet" message="Product records will appear here when added to the organization's catalog." />} />
+      </>}
+      {tab === 'Staff' && <>
+        <InsightGrid items={[
+          { label: 'Staff records', value: num(staffSummary.total ?? staff.data?.count ?? 0), Icon: Users, tone: 'blue' },
+          { label: 'Active staff', value: num(staffSummary.active ?? 0), Icon: UserRoundCheck, tone: 'green' },
+          { label: 'Inactive staff', value: num(staffSummary.inactive ?? 0), Icon: XCircle, tone: 'red' },
+          { label: 'Admins / managers', value: num(staffSummary.managers ?? 0), Icon: Building2, tone: 'violet' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Workforce status" subtitle="Active and inactive staff accounts" /><div className="mt-4"><DistributionBar items={[{ label: 'Active', value: staffSummary.active, bar: 'bg-success' }, { label: 'Inactive', value: staffSummary.inactive, bar: 'bg-danger' }]} /></div></Card>
+        <DataTable columns={staffColumns} rows={staffRows} loading={staff.loading} error={staff.error} onRetry={staff.reload} empty={<EmptyState icon={Users} title="No staff yet" message="Staff records will appear here when they are added to this organization." />} />
+      </>}
+      {tab === 'Customers' && <>
+        <InsightGrid items={[
+          { label: 'Total customers', value: num(customerSummary.total ?? customers.data?.count ?? 0), Icon: ContactRound, tone: 'blue' },
+          { label: 'New · 30 days', value: num(customerSummary.new_30d ?? 0), Icon: Users, tone: 'green' },
+          { label: 'Active buyers · 30 days', value: num(customerSummary.active_30d ?? 0), Icon: UserRoundCheck, tone: 'violet' },
+          { label: 'VIP customers', value: num(customerSummary.vip ?? 0), Icon: BadgeDollarSign, tone: 'amber' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Customer profile mix" subtitle="VIP and regular customer distribution" /><div className="mt-4"><DistributionBar items={[{ label: 'VIP', value: customerSummary.vip, bar: 'bg-violet' }, { label: 'Regular / other', value: Math.max(0, Number(customerSummary.total || 0) - Number(customerSummary.vip || 0)), bar: 'bg-brand' }]} /></div></Card>
+        <DataTable columns={customerColumns} rows={customerRows} loading={customers.loading || customerKpis.loading} error={customers.error || customerKpis.error} onRetry={() => { customers.reload(); customerKpis.reload() }} empty={<EmptyState icon={ContactRound} title="No customers yet" message="Customer records will appear here when they are added to this organization." />} />
+      </>}
+      {tab === 'Suppliers' && <>
+        <InsightGrid items={[
+          { label: 'Supplier records', value: num(suppliers.data?.count ?? supplierRows.length), Icon: Truck, tone: 'blue' },
+          { label: 'With purchase history', value: num(supplierRows.filter((row) => Number(row.purchase_order_count || 0) > 0).length), Icon: ShoppingBag, tone: 'green', note: 'Loaded supplier rows' },
+          { label: 'Purchase orders', value: num(supplierRows.reduce((sum, row) => sum + Number(row.purchase_order_count || 0), 0)), Icon: ClipboardList, tone: 'violet', note: 'Across loaded supplier rows' },
+          { label: 'Recorded purchase value', value: moneyCompact(supplierRows.reduce((sum, row) => sum + Number(row.purchase_amount || 0), 0)), Icon: BadgeDollarSign, tone: 'amber', note: 'Across loaded supplier rows' },
+        ]} />
+        <DataTable columns={supplierColumns} rows={supplierRows} loading={suppliers.loading} error={suppliers.error} onRetry={suppliers.reload} empty={<EmptyState icon={Truck} title="No suppliers yet" message="Supplier records will appear here when they are added to this organization." />} />
+      </>}
+      {tab === 'Transactions' && <>
+        <InsightGrid items={[
+          { label: 'Transactions', value: num(transactionSummary.total_count ?? transactions.data?.count ?? 0), Icon: CreditCard, tone: 'blue' },
+          { label: 'Completed', value: num(transactionSummary.completed_count ?? 0), Icon: CheckCircle2, tone: 'green' },
+          { label: 'Pending', value: num(transactionSummary.pending_count ?? 0), Icon: Clock3, tone: 'amber' },
+          { label: 'Refunded / cancelled', value: num(transactionSummary.refunded_count ?? 0), Icon: RotateCcw, tone: 'red' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Transaction status mix" subtitle="Full organization history returned by the transaction summary" /><div className="mt-4"><DistributionBar items={[{ label: 'Completed', value: transactionSummary.completed_count, bar: 'bg-success' }, { label: 'Pending', value: transactionSummary.pending_count, bar: 'bg-warning' }, { label: 'Refunded / cancelled', value: transactionSummary.refunded_count, bar: 'bg-danger' }]} /></div></Card>
+        <DataTable columns={transactionColumns} rows={transactionRows} loading={transactions.loading || transactionKpis.loading} error={transactions.error || transactionKpis.error} onRetry={() => { transactions.reload(); transactionKpis.reload() }} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="Sales transactions will appear here when available." />} />
+      </>}
+      {tab === 'Inventory' && <>
+        <InsightGrid items={[
+          { label: 'Units on hand', value: num(summary?.inventoryUnits ?? inventory.data?.summary?.units ?? 0), Icon: Boxes, tone: 'blue' },
+          { label: 'Healthy units', value: num(summary?.healthyUnits ?? 0), Icon: CheckCircle2, tone: 'green' },
+          { label: 'Low-stock products', value: num(summary?.lowStock ?? 0), Icon: AlertTriangle, tone: 'amber' },
+          { label: 'Out of stock', value: num(summary?.outOfStock ?? 0), Icon: XCircle, tone: 'red' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Inventory availability" subtitle="Product counts at current reorder thresholds" /><div className="mt-4"><DistributionBar items={[{ label: 'Healthy', value: Math.max(0, Number(summary?.productsCount || 0) - Number(summary?.lowStock || 0) - Number(summary?.outOfStock || 0)), bar: 'bg-success' }, { label: 'Low stock', value: summary?.lowStock, bar: 'bg-warning' }, { label: 'Out of stock', value: summary?.outOfStock, bar: 'bg-danger' }]} /></div></Card>
+        <DataTable columns={inventoryColumns} rows={inventoryRows} loading={inventory.loading} error={inventory.error} onRetry={inventory.reload} empty={<EmptyState icon={Boxes} title="No inventory records yet" message="Inventory records will appear here when available." />} />
+      </>}
+      {tab === 'Purchases' && <>
+        <InsightGrid items={[
+          { label: 'Purchase orders', value: num(purchases.data?.count ?? purchaseRows.length), Icon: ClipboardList, tone: 'blue' },
+          { label: 'Recorded value', value: moneyCompact(reportSummary.purchases?.amount ?? 0), Icon: BadgeDollarSign, tone: 'violet' },
+          { label: 'Units ordered', value: num(reportSummary.purchases?.ordered ?? 0), Icon: ShoppingBag, tone: 'amber' },
+          { label: 'Units received', value: num(reportSummary.purchases?.received ?? 0), Icon: CheckCircle2, tone: 'green' },
+        ]} />
+        <Card className="p-4"><CardHeader title="Receiving progress" subtitle="Recorded units received against units ordered" /><div className="mt-4"><DistributionBar items={[{ label: 'Received', value: reportSummary.purchases?.received, bar: 'bg-success' }, { label: 'Awaiting receipt', value: Math.max(0, Number(reportSummary.purchases?.ordered || 0) - Number(reportSummary.purchases?.received || 0)), bar: 'bg-warning' }]} /></div></Card>
+        <DataTable columns={purchaseColumns} rows={purchaseRows} loading={purchases.loading || reports.loading} error={purchases.error || reports.error} onRetry={() => { purchases.reload(); reports.reload() }} empty={<EmptyState icon={ClipboardList} title="No purchase orders yet" message="Clothing purchase orders will appear here when recorded." />} />
+      </>}
+      {tab === 'Activity' && <>
+        <InsightGrid items={[
+          { label: 'Recorded events', value: num(activity.data?.count ?? activityRows.length), Icon: History, tone: 'blue' },
+          { label: 'Sales events', value: num(activityRows.filter((row) => String(row.module).toLowerCase() === 'sales').length), Icon: CreditCard, tone: 'green', note: 'Current page' },
+          { label: 'Inventory events', value: num(activityRows.filter((row) => String(row.module).toLowerCase() === 'inventory').length), Icon: Boxes, tone: 'amber', note: 'Current page' },
+          { label: 'Other events', value: num(activityRows.filter((row) => !['sales', 'inventory'].includes(String(row.module).toLowerCase())).length), Icon: History, tone: 'violet', note: 'Current page' },
+        ]} />
+        <DataTable columns={activityColumns} rows={activityRows} loading={activity.loading} error={activity.error} onRetry={activity.reload} empty={<EmptyState icon={History} title="No activity records yet" message="Audit events and stock movements will appear here when recorded." />} />
+      </>}
       {tab === 'Reports' && (
         <>
           {reports.loading ? <Spinner /> : reports.error ? <ErrorState message={reports.error} onRetry={reports.reload} /> : reports.data ? (

@@ -1,13 +1,15 @@
 import { org1Api } from './org1Api'
 import { org2Api } from './org2Api'
+import { firstDayOfMonthOffset } from './monthlySales'
+import { localISO } from './dates'
 
-const yearStart = () => `${new Date().getFullYear()}-01-01`
-const today = () => new Date().toISOString().slice(0, 10)
+const historyStart = () => firstDayOfMonthOffset(59)
+const today = () => localISO()
 
 /** The calls an organization's Overview tab needs. Shared by the page and by hover-prefetch so the keys match. */
 export const overviewCalls = () => [
   ['overview', {}],
-  ['dashboard-transactions', { from: yearStart(), to: today() }],
+  ['dashboard-transactions', { from: historyStart(), to: today() }],
   ['inventory', { page: 1, limit: 100 }],
   ['transactions', { page: 1, limit: 50 }],
 ]

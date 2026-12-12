@@ -26,7 +26,7 @@ export default function FilterBar({ search, onSearch, searchPlaceholder, selects
         </div>
       </div>
       {open && (
-        <div className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-white p-3 shadow-card">
+        <div className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-panel p-3 shadow-card">
           {extra}
           <Button onClick={onClear} disabled={!hasFilters}>Clear all filters</Button>
         </div>

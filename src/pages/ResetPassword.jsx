@@ -33,7 +33,7 @@ export default function ResetPassword() {
 
   return (
     <div className="flex min-h-full items-center justify-center bg-canvas px-4 py-10">
-      <div className="w-full max-w-md rounded-card border border-line bg-white p-7 shadow-card">
+      <div className="w-full max-w-md rounded-card border border-line bg-panel p-7 shadow-card">
         <div className="mb-5 flex items-center gap-3"><BrandMark size={38} /><p className="text-[15px] text-ink">P Retail Company</p></div>
         {loading ? <Spinner /> : !session ? (
           <div className="flex flex-col gap-3">

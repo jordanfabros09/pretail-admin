@@ -79,7 +79,7 @@ export default function NotificationBell() {
         {total > 0 && <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[9px] font-bold text-white">{total > 99 ? '99+' : total}</span>}
       </button>
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 top-full z-30 mt-2 w-80 rounded-card border border-line bg-white shadow-modal">
+        <div role="dialog" aria-label="Notifications" className="absolute right-0 top-full z-30 mt-2 w-80 rounded-card border border-line bg-panel shadow-modal">
           <p className="border-b border-line px-4 py-3 text-[13px] font-bold text-ink">Notifications</p>
           {loadError && <p role="status" className="px-4 pt-3 text-[11px] text-warning">Some Organization 1 alerts could not be loaded. Try opening this panel again.</p>}
           {items.length === 0 ? (

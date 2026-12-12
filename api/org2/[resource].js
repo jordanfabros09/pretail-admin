@@ -12,6 +12,18 @@ const number = (value) => Number(value ?? 0);
 const withoutRemoteOrg = (row) => { const { org_id: _remoteOrgId, ...safe } = row || {}; return safe; };
 const text = (value) => String(value ?? '').trim();
 const safeSearch = (value) => text(value).replace(/[%,()*\\]/g, ' ').replace(/\s+/g, ' ').slice(0, 100);
+
+function dateKeyInManila(value) {
+  const raw = String(value ?? '');
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const date = new Date(hasZone ? raw : `${raw}+08:00`);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
 const send = (res, status, body) => res.status(status).json(body);
 
 // Created once per warm instance instead of on every request.
@@ -190,6 +202,7 @@ async function buildTransactionsData(db, scope, catalogData) {
     const transactionNo = t.reference_number || `CL-${String(t.transaction_id || '').slice(0, 8).toUpperCase()}`;
     return {
       ...withoutRemoteOrg(t),
+      status: String(t.status || '').trim().toLowerCase(),
       id: t.transaction_id,
       txn_code: transactionNo,
       transaction_no: transactionNo,
@@ -478,8 +491,8 @@ export default async function handler(req, res) {
 
     if (resource === 'transactions') {
       let list = txData.transactions;
-      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
-      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
+      if (query.from) list = list.filter((t) => dateKeyInManila(t.transaction_date) >= query.from);
+      if (query.to) list = list.filter((t) => dateKeyInManila(t.transaction_date) <= query.to);
       if (query.status && query.status !== 'all') list = list.filter((t) => t.status === query.status);
       if (query.method && query.method !== 'all') list = list.filter((t) => t.payment_method === query.method);
       const search = safeSearch(query.search).toLowerCase();
@@ -488,15 +501,20 @@ export default async function handler(req, res) {
     }
     if (resource === 'dashboard-transactions') {
       let list = txData.transactions;
-      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
-      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
-      if (query.limit) list = list.slice(0, Math.min(100, Number(query.limit)));
-      return send(res, 200, { count: list.length, data: list.map((t) => ({ id: t.id, transaction_no: t.txn_code, txn_code: t.txn_code, transaction_date: t.transaction_date, occurred_at: t.transaction_date, total: t.total_amount, total_amount: t.total_amount, status: t.status, organization_id: scope.centralId, organization_name: scope.centralName })) });
+      if (query.from) list = list.filter((t) => dateKeyInManila(t.transaction_date) >= query.from);
+      if (query.to) list = list.filter((t) => dateKeyInManila(t.transaction_date) <= query.to);
+      const count = list.length;
+      const page = Math.max(1, Number(query.page || 1));
+      const limit = query.limit ? Math.min(5000, Math.max(1, Number(query.limit))) : count || 1;
+      // Preserve the unpaged response used by the organization detail view,
+      // but return full count + page slices for the company-wide history loader.
+      const dataRows = query.page || query.limit ? list.slice((page - 1) * limit, page * limit) : list;
+      return send(res, 200, { count, data: dataRows.map((t) => ({ id: t.id, transaction_no: t.txn_code, txn_code: t.txn_code, transaction_date: t.transaction_date, occurred_at: t.transaction_date, total: t.total_amount, total_amount: t.total_amount, status: t.status, organization_id: scope.centralId, organization_name: scope.centralName })) });
     }
     if (resource === 'transaction-kpis') {
       let list = txData.transactions;
-      if (query.from) list = list.filter((t) => String(t.transaction_date) >= `${query.from}T00:00:00`);
-      if (query.to) list = list.filter((t) => String(t.transaction_date) <= `${query.to}T23:59:59.999`);
+      if (query.from) list = list.filter((t) => dateKeyInManila(t.transaction_date) >= query.from);
+      if (query.to) list = list.filter((t) => dateKeyInManila(t.transaction_date) <= query.to);
       const sum = (items) => items.reduce((total, t) => total + number(t.total_amount), 0);
       const completed = list.filter((t) => t.status === 'completed');
       const pending = list.filter((t) => t.status === 'pending');

@@ -2,9 +2,9 @@ import { num } from '../../lib/format'
 
 // One stacked bar showing how inventory units split between healthy, low and out of stock.
 const SEGMENTS = [
-  { key: 'healthy', label: 'Healthy', color: '#18845b' },
-  { key: 'low', label: 'Low stock', color: '#d99a3d' },
-  { key: 'out', label: 'Out of stock', color: '#c53d4d' },
+  { key: 'healthy', label: 'Healthy', color: 'var(--success)' },
+  { key: 'low', label: 'Low stock', color: 'var(--warning)' },
+  { key: 'out', label: 'Out of stock', color: 'var(--danger)' },
 ]
 
 export default function StockHealth({ healthy = 0, low = 0, out = 0, outUnit = 'products' }) {

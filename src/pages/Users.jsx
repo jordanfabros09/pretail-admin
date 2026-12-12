@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Briefcase, Users as UsersIcon, UserCheck, UserX } from 'lucide-react'
+import { Briefcase, Users as UsersIcon, UserCheck, UserX, ShieldCheck } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
-import Card from '../components/ui/Card'
+import Card, { CardHeader } from '../components/ui/Card'
+import ProgressRow from '../components/ui/ProgressRow'
 import Badge from '../components/ui/Badge'
 import DataTable from '../components/ui/DataTable'
 import FilterBar from '../components/ui/FilterBar'
@@ -39,6 +40,13 @@ export default function Users() {
   const change = (setter) => (value) => { setter(value); setPage(1) }
   const hasFilters = Boolean(search || role !== 'all' || status !== 'all' || org !== 'all')
   const roles = summary?.roles ?? []
+  const displayedStaff = list.data?.data || []
+  const roleCounts = Object.entries(displayedStaff.reduce((counts, person) => {
+    const key = String(person.role || 'Staff').trim() || 'Staff'
+    counts[key] = (counts[key] || 0) + 1
+    return counts
+  }, {})).sort((a, b) => b[1] - a[1])
+  const maxRoleCount = Math.max(1, ...roleCounts.map(([, count]) => count))
 
   const columns = [
     { key: 'staff_code', header: 'Staff ID', render: (person) => person.staff_code || '—' },
@@ -66,6 +74,11 @@ export default function Users() {
         <Kpi icon={Briefcase} tone="bg-violet-soft text-violet" value={summary?.managers} label="Managers" loading={list.loading} />
       </div>
 
+      <Card className="flex flex-col gap-3 p-4">
+        <CardHeader title="Staff role distribution" subtitle="Role mix in the currently displayed staff records" />
+        {list.loading ? <div className="skeleton h-24 rounded-lg" /> : list.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-4 text-center text-[11px] text-danger">Role distribution could not be loaded. Check the table error below and retry.</p> : roleCounts.length ? <div className="space-y-3">{roleCounts.slice(0, 6).map(([name, count]) => <ProgressRow key={name} label={name} value={`${num(count)} staff`} pct={count / maxRoleCount * 100} />)}</div> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">No staff role data is available for this page.</p>}
+        <p className="text-[10px] text-ink-faint">Role counts update with the current filters and page; KPI cards above use the source summary.</p>
+      </Card>
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search staff name, email, or ID…"
         hasFilters={hasFilters} onClear={() => { setSearch(''); setRole('all'); setStatus('all'); setOrg('all'); setPage(1) }}
         selects={[
