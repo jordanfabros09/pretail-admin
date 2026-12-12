@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { allRowsParallel, cachedAuthorize } from "../_lib/serverCache.js";
 
 const ORG1_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -19,23 +20,35 @@ const safeSearch = (value) =>
     .trim()
     .slice(0, 100);
 
+// Created once per warm instance instead of on every request.
+let sharedClients;
 function clients() {
+  if (sharedClients) return sharedClients;
   if (!mainUrl || !mainServiceKey || !org1Url || !org1ServiceKey) {
     throw new Error(
       "Server configuration is incomplete. Check your server environment variables.",
     );
   }
 
-  return {
+  sharedClients = {
     main: createClient(mainUrl, mainServiceKey, clientOptions),
     org1: createClient(org1Url, org1ServiceKey, clientOptions),
   };
+  return sharedClients;
 }
+
+// A verified Super Admin is remembered briefly (never past the token's own expiry),
+// so the three auth round-trips are not repeated on every one of the dashboard's parallel calls.
+const AUTH_TTL_MS = 60 * 1000;
 
 async function authorize(req, main) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
 
+  return cachedAuthorize(token, AUTH_TTL_MS, () => verifySuperAdmin(token, main));
+}
+
+async function verifySuperAdmin(token, main) {
   if (!token) return false;
 
   const {
@@ -70,16 +83,12 @@ async function rows(query) {
   return data || [];
 }
 
+// Pages are requested in parallel waves instead of strictly one after another.
 async function allRows(makeQuery, pageSize = 1000) {
-  const result = [];
-
-  for (let start = 0; ; start += pageSize) {
-    const batch = await rows(makeQuery().range(start, start + pageSize - 1));
-
-    result.push(...batch);
-
-    if (batch.length < pageSize) return result;
-  }
+  return allRowsParallel(
+    (start, end) => rows(makeQuery().range(start, end)),
+    pageSize,
+  );
 }
 
 async function products(db, query) {
@@ -760,15 +769,23 @@ async function dashboardTransactions(db, query) {
   return { count: list.length, data: list };
 }
 
+async function count(query) {
+  const { count: total, error } = await query;
+  if (error) throw new Error(error.message);
+  return total ?? 0;
+}
+
 async function overview(db) {
+  // Only inventory and purchase rows are really needed as rows (unit sums by stock status).
+  // Sales lines and staff are just counted in the database instead of downloading every row.
   const [
     organization,
     summaryRows,
-    sales,
+    salesLines,
     inventoryRows,
     purchases,
     topProducts,
-    staffRows,
+    staffCount,
   ] = await Promise.all([
     rows(
       db
@@ -786,10 +803,10 @@ async function overview(db) {
         .eq("organization_id", ORG1_ID)
         .limit(1),
     ),
-    allRows(() =>
+    count(
       db
         .from("fact_sales")
-        .select("transaction_id,quantity,sales_amount,profit")
+        .select("transaction_id", { count: "exact", head: true })
         .eq("organization_id", ORG1_ID),
     ),
     allRows(() =>
@@ -812,8 +829,11 @@ async function overview(db) {
         .order("revenue", { ascending: false })
         .limit(5),
     ),
-    allRows(() =>
-      db.from("staff").select("id,status").eq("organization_id", ORG1_ID),
+    count(
+      db
+        .from("staff")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", ORG1_ID),
     ),
   ]);
 
@@ -823,6 +843,19 @@ async function overview(db) {
   }
 
   const sum = (list, field) => list.reduce((n, r) => n + number(r[field]), 0);
+  // The summary view normally has these; only fall back to scanning sales rows if it does not.
+  const needsSalesRows =
+    summary.total_revenue == null ||
+    summary.gross_profit == null ||
+    summary.completed_orders == null;
+  const sales = needsSalesRows
+    ? await allRows(() =>
+        db
+          .from("fact_sales")
+          .select("transaction_id,quantity,sales_amount,profit")
+          .eq("organization_id", ORG1_ID),
+      )
+    : [];
   const healthyUnits = inventoryRows
     .filter((r) => number(r.current_stock) > number(r.threshold))
     .reduce((n, r) => n + number(r.current_stock), 0);
@@ -849,10 +882,10 @@ async function overview(db) {
       summary.completed_orders ??
         new Set(sales.map((r) => r.transaction_id)).size,
     ),
-    salesLines: sales.length,
+    salesLines,
     productsCount: number(summary.product_count),
     customersCount: number(summary.customer_count),
-    staffCount: staffRows.length,
+    staffCount,
     inventoryUnits: number(
       summary.inventory_units ?? sum(inventoryRows, "current_stock"),
     ),

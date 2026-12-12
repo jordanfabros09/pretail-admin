@@ -15,7 +15,7 @@ export function CardHeader({ title, subtitle, action }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <div>
-        <h3 className="text-[15px] font-bold text-ink">{title}</h3>
+        <h3 className="text-[15px] font-bold tracking-tight text-ink">{title}</h3>
         {subtitle && <p className="text-[11px] text-ink-muted">{subtitle}</p>}
       </div>
       {action}

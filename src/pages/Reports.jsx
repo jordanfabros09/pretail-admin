@@ -17,7 +17,7 @@ function Panel({ query, children }) {
 }
 
 export default function Reports() {
-  const report = useQuery(() => companyOrgApi('reports'), [])
+  const report = useQuery(() => companyOrgApi('reports'), [], { peek: () => companyOrgApi.peek('reports') })
   const data = report.data
   const exportCsv = () => {
     if (!data) return

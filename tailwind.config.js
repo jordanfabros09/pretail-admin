@@ -34,6 +34,7 @@ export default {
       boxShadow: {
         card: '0 4px 16px 0 rgba(15, 23, 42, 0.05)',
         modal: '0 20px 50px -12px rgba(15, 23, 42, 0.25)',
+        lift: '0 10px 28px -8px rgba(15, 23, 42, 0.14)',
       },
       borderRadius: { card: '12px' },
       fontSize: {

@@ -12,13 +12,13 @@ import useQuery from '../hooks/useQuery'
 import { companyOrgApi } from '../lib/companyOrgApi'
 import { org1Api } from '../lib/org1Api'
 import { org2Api } from '../lib/org2Api'
+import { overviewCalls } from '../lib/prefetchOrganization'
 import { toCsv, downloadCsv } from '../lib/csv'
 import { formatShortDateTime, money, moneyCompact, num } from '../lib/format'
 import { StockBadge } from '../components/ui/Badges'
 
 const BASE_TABS = ['Overview', 'Products', 'Staff', 'Customers', 'Suppliers', 'Transactions', 'Inventory', 'Reports']
 const CLOTHING_TABS = [...BASE_TABS, 'Purchases', 'Activity']
-const yearStart = () => `${new Date().getFullYear()}-01-01`
 const today = () => new Date().toISOString().slice(0, 10)
 const listData = (response) => Array.isArray(response?.data) ? response.data : []
 
@@ -37,23 +37,52 @@ export default function OrganizationDetail() {
   const navigate = useNavigate()
   const [tab, setTab] = useState('Overview')
 
-  const directory = useQuery(() => companyOrgApi('organizations'), [])
+  // The directory is usually already cached (Organizations page / Dashboard), so the page can open instantly.
+  const peekDirectory = () => {
+    const joined = companyOrgApi.peek('organizations')
+    if (joined) return joined
+    const electronics = org1Api.peek('organizations')
+    const clothing = org2Api.peek('organizations')
+    if (!electronics || !clothing) return undefined
+    const tag = (response, source) => listData(response).map((item) => ({ ...item, source }))
+    return { data: [...tag(electronics, 'organization_1'), ...tag(clothing, 'organization_2')] }
+  }
+  const directory = useQuery(() => companyOrgApi('organizations'), [], { peek: peekDirectory })
   const organization = listData(directory.data).find((item) => item.id === id)
   const sourceKey = organization?.source || null
   const dataApi = sourceKey === 'organization_1' ? org1Api : sourceKey === 'organization_2' ? org2Api : null
   const tabs = sourceKey === 'organization_2' ? CLOTHING_TABS : BASE_TABS
 
-  const overview = useQuery(() => dataApi ? dataApi('overview') : Promise.resolve(null), [id, sourceKey])
-  const products = useQuery(() => dataApi ? dataApi('products', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const staff = useQuery(() => dataApi ? dataApi('staff', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const customers = useQuery(() => dataApi ? dataApi('customers', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const suppliers = useQuery(() => dataApi ? dataApi('suppliers', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const transactions = useQuery(() => dataApi ? dataApi('transactions', { page: 1, limit: 50 }) : Promise.resolve(null), [id, sourceKey])
-  const inventory = useQuery(() => dataApi ? dataApi('inventory', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const reports = useQuery(() => dataApi ? dataApi('reports') : Promise.resolve(null), [id, sourceKey])
-  const yearTransactions = useQuery(() => dataApi ? dataApi('dashboard-transactions', { from: yearStart(), to: today() }) : Promise.resolve(null), [id, sourceKey])
-  const purchases = useQuery(() => sourceKey === 'organization_2' ? org2Api('purchases', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
-  const activity = useQuery(() => sourceKey === 'organization_2' ? org2Api('activity', { page: 1, limit: 100 }) : Promise.resolve(null), [id, sourceKey])
+  // Only the tabs a person has actually opened load their data. Once opened, a tab stays loaded,
+  // and anything already cached (or prefetched from the list) shows immediately.
+  const [visited, setVisited] = useState(() => new Set(['Overview']))
+  const openTab = (name) => { setTab(name); setVisited((prev) => (prev.has(name) ? prev : new Set(prev).add(name))) }
+  const needs = (...names) => Boolean(dataApi) && names.some((name) => visited.has(name))
+  const call = (resource, params) => ({
+    loader: () => dataApi ? dataApi(resource, params) : Promise.resolve(null),
+    peek: () => dataApi ? dataApi.peek(resource, params) : undefined,
+  })
+  const [overviewCall, yearCall, inventoryCall, transactionsCall] = overviewCalls().map(([resource, params]) => call(resource, params))
+
+  const overview = useQuery(overviewCall.loader, [id, sourceKey], { peek: overviewCall.peek, enabled: needs('Overview') })
+  const yearTransactions = useQuery(yearCall.loader, [id, sourceKey], { peek: yearCall.peek, enabled: needs('Overview') })
+  const inventory = useQuery(inventoryCall.loader, [id, sourceKey], { peek: inventoryCall.peek, enabled: needs('Overview', 'Inventory') })
+  const transactions = useQuery(transactionsCall.loader, [id, sourceKey], { peek: transactionsCall.peek, enabled: needs('Overview', 'Transactions') })
+  const productsCall = call('products', { page: 1, limit: 100 })
+  const products = useQuery(productsCall.loader, [id, sourceKey], { peek: productsCall.peek, enabled: needs('Products') })
+  const staffCall = call('staff', { page: 1, limit: 100 })
+  const staff = useQuery(staffCall.loader, [id, sourceKey], { peek: staffCall.peek, enabled: needs('Staff') })
+  const customersCall = call('customers', { page: 1, limit: 100 })
+  const customers = useQuery(customersCall.loader, [id, sourceKey], { peek: customersCall.peek, enabled: needs('Customers') })
+  const suppliersCall = call('suppliers', { page: 1, limit: 100 })
+  const suppliers = useQuery(suppliersCall.loader, [id, sourceKey], { peek: suppliersCall.peek, enabled: needs('Suppliers') })
+  const reportsCall = call('reports')
+  const reports = useQuery(reportsCall.loader, [id, sourceKey], { peek: reportsCall.peek, enabled: needs('Reports') })
+  const isClothing = sourceKey === 'organization_2'
+  const purchasesCall = { loader: () => org2Api('purchases', { page: 1, limit: 100 }), peek: () => org2Api.peek('purchases', { page: 1, limit: 100 }) }
+  const purchases = useQuery(purchasesCall.loader, [id, sourceKey], { peek: purchasesCall.peek, enabled: isClothing && visited.has('Purchases') })
+  const activityCall = { loader: () => org2Api('activity', { page: 1, limit: 100 }), peek: () => org2Api.peek('activity', { page: 1, limit: 100 }) }
+  const activity = useQuery(activityCall.loader, [id, sourceKey], { peek: activityCall.peek, enabled: isClothing && visited.has('Activity') })
 
   useEffect(() => {
     if (!tabs.includes(tab)) setTab('Overview')
@@ -90,14 +119,13 @@ export default function OrganizationDetail() {
   if (directory.error) return <ErrorState message={directory.error} onRetry={directory.reload} />
   if (!organization) return <EmptyState icon={Building2} title="Organization not found" message="This organization is not present in the connected operational data sources." action={<Button onClick={() => navigate('/organizations')}>Back to organizations</Button>} />
   if (!dataApi) return <ErrorState message="This organization is listed centrally but its operational database is not connected yet." onRetry={() => navigate('/organizations')} />
-  if (overview.loading) return <Spinner label={`Loading ${organization.name} live data…`} />
-  if (overview.error) return <ErrorState message={overview.error} onRetry={overview.reload} />
-  if (!summary) return <EmptyState icon={Building2} title="No operational summary returned" message="The organization connection is active, but its database did not return a summary." />
 
   const lowStockRows = inventoryRows.filter((row) => ['low_stock', 'out_of_stock'].includes(row.stock_status)).slice(0, 6)
-  const generateReport = () => {
-    if (!reports.data || !summary) return
-    const r = reports.data
+  const generateReport = async () => {
+    if (!summary) return
+    let r = reports.data
+    try { r = r || await dataApi('reports') } catch { return }
+    if (!r) return
     const metrics = [
       ['Organization', organization.name], ['Organization ID', organization.id], ['Report date', today()],
       ['Products', summary.productsCount], ['Staff', summary.staffCount], ['Customers', summary.customersCount],
@@ -189,12 +217,12 @@ export default function OrganizationDetail() {
             <p className="text-[11px] text-ink-muted">Central ID: {organization.id} · Currency: {organization.currency_code || 'PHP'} · Read-only source</p>
           </div>
         </div>
-        <Button variant="primary" icon={FileText} onClick={generateReport} disabled={!reports.data || !summary}>Generate report</Button>
+        <Button variant="primary" icon={FileText} onClick={generateReport} disabled={!summary}>Generate report</Button>
       </Card>
 
-      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      <Tabs tabs={tabs} value={tab} onChange={openTab} />
 
-      {tab === 'Overview' && (
+      {tab === 'Overview' && (overview.loading ? <Spinner label={`Loading ${organization.name} live data…`} /> : overview.error ? <ErrorState message={overview.error} onRetry={overview.reload} /> : !summary ? <EmptyState icon={Building2} title="No operational summary returned" message="The organization connection is active, but its database did not return a summary." /> : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Metric icon={Package} label="Products" value={num(summary.productsCount)} />
@@ -217,7 +245,7 @@ export default function OrganizationDetail() {
             <DataTable columns={transactionColumns} rows={transactionRows.slice(0, 5)} loading={transactions.loading} error={transactions.error} onRetry={transactions.reload} empty={<EmptyState icon={BadgeDollarSign} title="No transactions yet" message="New organization transactions will appear here automatically." />} />
           </Card>
         </>
-      )}
+      ))}
 
       {tab === 'Products' && <DataTable columns={productColumns} rows={productRows} loading={products.loading} error={products.error} onRetry={products.reload} empty={<EmptyState icon={Package} title="No products yet" message="Product records will appear here when added to the organization's catalog." />} />}
       {tab === 'Staff' && <DataTable columns={staffColumns} rows={staffRows} loading={staff.loading} error={staff.error} onRetry={staff.reload} empty={<EmptyState icon={Users} title="No staff yet" message="Staff records will appear here when they are added to this organization." />} />}
@@ -241,7 +269,7 @@ export default function OrganizationDetail() {
               </Card>
               <Card className="flex flex-col gap-3 p-[18px] lg:col-span-2">
                 <CardHeader title="Top products" subtitle="Ranked by recorded sales revenue" />
-                {summary.topProducts?.length ? <ol className="divide-y divide-line">{summary.topProducts.map((product, index) => <li key={product.product_key || product.product_key === 0 ? product.product_key : index} className="flex items-center justify-between gap-3 py-2.5 text-[12px]"><span><b className="mr-2 text-brand">#{index + 1}</b>{product.product_name}</span><span className="text-right"><b>{money(product.revenue)}</b><span className="ml-3 text-ink-muted">{num(product.units)} units</span></span></li>)}</ol> : <EmptyState icon={Package} title="No product sales yet" message="Top products will appear when sales are recorded." />}
+                {summary?.topProducts?.length ? <ol className="divide-y divide-line">{summary.topProducts.map((product, index) => <li key={product.product_key || product.product_key === 0 ? product.product_key : index} className="flex items-center justify-between gap-3 py-2.5 text-[12px]"><span><b className="mr-2 text-brand">#{index + 1}</b>{product.product_name}</span><span className="text-right"><b>{money(product.revenue)}</b><span className="ml-3 text-ink-muted">{num(product.units)} units</span></span></li>)}</ol> : <EmptyState icon={Package} title="No product sales yet" message="Top products will appear when sales are recorded." />}
               </Card>
             </div>
           ) : <EmptyState icon={Truck} title="No report data yet" message="Operational reporting data will appear here when available." />}

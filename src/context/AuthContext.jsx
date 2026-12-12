@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { supabase, isSupabaseConfigured, setRemember } from '../lib/supabaseClient'
+import { clearApiCache, setApiCacheOwner } from '../lib/apiCache'
 
 const AuthContext = createContext(null)
 export const useAuth = () => useContext(AuthContext)
@@ -37,11 +38,13 @@ export function AuthProvider({ children }) {
   // 1) Track the Supabase session.
   useEffect(() => {
     if (!isSupabaseConfigured) return
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setSessionChecked(true) })
+    supabase.auth.getSession().then(({ data }) => { setApiCacheOwner(data.session?.user?.id); setSession(data.session); setSessionChecked(true) })
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, next) => {
+      // The data cache belongs to exactly one signed-in user; switch it before any screen reads it.
+      setApiCacheOwner(next?.user?.id)
       setSession(next)   // (no awaiting Supabase calls in here – it can deadlock)
       if (event === 'PASSWORD_RECOVERY') setRecovery(true)
-      if (event === 'SIGNED_OUT') { setProfile(null); setProfileFor(null); setAal(null); setRecovery(false) }
+      if (event === 'SIGNED_OUT') { clearApiCache(); setProfile(null); setProfileFor(null); setAal(null); setRecovery(false) }
     })
     return () => subscription.unsubscribe()
   }, [])

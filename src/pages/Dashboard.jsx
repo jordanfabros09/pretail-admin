@@ -10,7 +10,9 @@ import ProgressRow from '../components/ui/ProgressRow'
 import { Select } from '../components/ui/Field'
 import { ErrorState, Spinner } from '../components/ui/States'
 import DateRangePicker from '../components/DateRangePicker'
-import SalesBars from '../components/charts/SalesBars'
+import SalesTrend from '../components/charts/SalesTrend'
+import StockHealth from '../components/charts/StockHealth'
+import RankedBars from '../components/charts/RankedBars'
 import OrgDonut from '../components/charts/OrgDonut'
 import HourlyBars from '../components/charts/HourlyBars'
 import { useToast } from '../components/ui/Toast'
@@ -37,8 +39,8 @@ function monthLabel(date) {
   return new Intl.DateTimeFormat('en-US', { month: 'short' }).format(date)
 }
 
-function Panel({ loading, error, onRetry, children, className = '' }) {
-  if (loading) return <div className={className}><Spinner /></div>
+function Panel({ loading, error, onRetry, children, className = '', skeleton = 120 }) {
+  if (loading) return <div className={className} role="status" aria-label="Loading"><div className="skeleton w-full rounded-lg" style={{ height: skeleton }} /></div>
   if (error) return <div className={className}><ErrorState message={error} onRetry={onRetry} /></div>
   return children
 }
@@ -52,18 +54,18 @@ export default function Dashboard() {
   const today = localISO()
   const monthlyFrom = firstDayOfMonthOffset(7)
   const prior = previousRange(range)
-  const organizationOptionsQuery = useQuery(() => companyOrgApi('organizations'), [])
+  const organizationOptionsQuery = useQuery(() => companyOrgApi('organizations'), [], { peek: () => companyOrgApi.peek('organizations') })
   const organizationOptions = useMemo(() => organizationOptionsQuery.data?.data || [], [organizationOptionsQuery.data])
   const connectedScope = org === 'all' || organizationOptions.some((item) => item.id === org)
   const scopeName = org === 'all' ? 'All connected organizations' : organizationOptions.find((item) => item.id === org)?.name || 'Selected organization'
 
-  const overview = useQuery(() => companyOrgApi('overview', { organizationId: org }), [org])
-  const period = useQuery(() => ok ? companyOrgApi('transaction-kpis', { organizationId: org, from: range.from, to: range.to }) : null, [org, range.from, range.to, ok])
-  const previousPeriod = useQuery(() => ok ? companyOrgApi('transaction-kpis', { organizationId: org, from: prior.from, to: prior.to }) : null, [org, prior.from, prior.to, ok])
-  const monthlyTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, from: monthlyFrom, to: today }), [org, monthlyFrom, today])
-  const todayTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, from: today, to: today }), [org, today])
-  const recentTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, limit: 5 }), [org])
-  const performance = useQuery(() => companyOrgApi('organization-performance', { organizationId: org, from: range.from, to: range.to }), [org, range.from, range.to])
+  const overview = useQuery(() => companyOrgApi('overview', { organizationId: org }), [org], { peek: () => companyOrgApi.peek('overview', { organizationId: org }) })
+  const period = useQuery(() => ok ? companyOrgApi('transaction-kpis', { organizationId: org, from: range.from, to: range.to }) : null, [org, range.from, range.to, ok], { peek: () => ok ? companyOrgApi.peek('transaction-kpis', { organizationId: org, from: range.from, to: range.to }) : undefined })
+  const previousPeriod = useQuery(() => ok ? companyOrgApi('transaction-kpis', { organizationId: org, from: prior.from, to: prior.to }) : null, [org, prior.from, prior.to, ok], { peek: () => ok ? companyOrgApi.peek('transaction-kpis', { organizationId: org, from: prior.from, to: prior.to }) : undefined })
+  const monthlyTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, from: monthlyFrom, to: today }), [org, monthlyFrom, today], { peek: () => companyOrgApi.peek('dashboard-transactions', { organizationId: org, from: monthlyFrom, to: today }) })
+  const todayTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, from: today, to: today }), [org, today], { peek: () => companyOrgApi.peek('dashboard-transactions', { organizationId: org, from: today, to: today }) })
+  const recentTransactions = useQuery(() => companyOrgApi('dashboard-transactions', { organizationId: org, limit: 5 }), [org], { peek: () => companyOrgApi.peek('dashboard-transactions', { organizationId: org, limit: 5 }) })
+  const performance = useQuery(() => companyOrgApi('organization-performance', { organizationId: org, from: range.from, to: range.to }), [org, range.from, range.to], { peek: () => companyOrgApi.peek('organization-performance', { organizationId: org, from: range.from, to: range.to }) })
 
   const organizationName = overview.data?.organizationName || scopeName
   const first = (profile?.full_name || '').split(' ')[0]
@@ -97,6 +99,9 @@ export default function Dashboard() {
   const currentMonth = monthlyRows.at(-1)
   const previousMonth = monthlyRows.at(-2)
   const monthDiff = currentMonth && previousMonth ? Number(currentMonth.net_sales) - Number(previousMonth.net_sales) : null
+  const monthlyAverage = monthlyRows.length ? monthlyRows.reduce((sum, row) => sum + Number(row.net_sales), 0) / monthlyRows.length : 0
+  const bestRow = monthlyRows.reduce((best, row) => (Number(row.net_sales) > Number(best?.net_sales ?? 0) ? row : best), null)
+  const bestMonth = bestRow ? { name: monthLabel(new Date(`${bestRow.month}T00:00:00`)), value: Number(bestRow.net_sales) } : null
   const previousMonthName = previousMonth ? monthLabel(new Date(`${previousMonth.month}T00:00:00`)) : ''
   const currentMonthName = currentMonth ? new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date(`${currentMonth.month}T00:00:00`)) : ''
   const salesByOrganization = useMemo(() => (performance.data || []).map((row) => ({
@@ -180,43 +185,49 @@ export default function Dashboard() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-        <Card className="flex flex-col gap-3 p-[18px]">
-          <CardHeader title="Monthly sales" subtitle="Completed sales · last 8 months" action={monthDiff !== null && <Badge tone={monthDiff >= 0 ? 'success' : 'danger'}>{monthDiff >= 0 ? '+' : '−'}{moneyCompact(Math.abs(monthDiff))} vs {previousMonthName}</Badge>} />
-          <Panel loading={monthlyTransactions.loading} error={monthlyTransactions.error} onRetry={monthlyTransactions.reload}>
-            <div><p className="text-[26px] leading-tight text-ink">{money(currentMonth?.net_sales ?? 0)}</p><p className="text-[11px] text-ink-muted">{currentMonthName || 'Current month'} total</p></div>
-            <SalesBars data={monthlyRows} height={160} />
+        <Card className="flex flex-col gap-3 p-5">
+          <CardHeader title="Monthly sales" subtitle="Completed sales · last 8 months" action={monthDiff !== null && <Badge tone={monthDiff >= 0 ? 'success' : 'danger'}>{monthDiff >= 0 ? '▲ +' : '▼ −'}{moneyCompact(Math.abs(monthDiff))} vs {previousMonthName}</Badge>} />
+          <Panel loading={monthlyTransactions.loading} error={monthlyTransactions.error} onRetry={monthlyTransactions.reload} skeleton={230}>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div><p className="text-[28px] font-bold leading-tight tracking-tight text-ink">{money(currentMonth?.net_sales ?? 0)}</p><p className="text-[11px] text-ink-muted">{currentMonthName || 'Current month'} total</p></div>
+              <dl className="flex gap-5 text-[11px]">
+                <div><dt className="text-ink-muted">Monthly average</dt><dd className="font-bold text-ink">{moneyCompact(monthlyAverage)}</dd></div>
+                <div><dt className="text-ink-muted">Best month</dt><dd className="font-bold text-ink">{bestMonth ? `${bestMonth.name} · ${moneyCompact(bestMonth.value)}` : '—'}</dd></div>
+              </dl>
+            </div>
+            <SalesTrend data={monthlyRows} height={200} />
           </Panel>
         </Card>
-        <Card className="flex flex-col gap-3 p-[18px]">
+        <Card className="flex flex-col gap-3 p-5">
           <CardHeader title="Sales by organization" subtitle="Share of completed sales in the selected period" />
-          <Panel loading={performance.loading} error={performance.error} onRetry={performance.reload}>
+          <Panel loading={performance.loading} error={performance.error} onRetry={performance.reload} skeleton={170}>
             {sharesRows.length === 0 || sharesRows.every((row) => Number(row.net_sales) === 0) ? <p className="py-8 text-center text-[12px] text-ink-muted">No completed sales in this period.</p> : (
-              <div className="flex items-center gap-4">
+              <div className="flex flex-col items-center gap-4 sm:flex-row lg:flex-col xl:flex-row">
                 <OrgDonut data={sharesRows} centerLabel={moneyCompact(sharesRows.reduce((sum, row) => sum + Number(row.net_sales), 0))} />
-                <ul className="flex-1 space-y-2 text-[11px]">{sharesRows.map((row, index) => <li key={row.organization_id} className="flex items-center justify-between gap-2"><span className="flex items-center gap-2 text-ink-2"><span className="h-2 w-2 rounded-full" style={{ background: ORG_COLORS[index % ORG_COLORS.length] }} />{row.organization_name}</span><b className="text-ink">{Math.round(row.share)}%</b></li>)}</ul>
+                <ul className="w-full flex-1 space-y-2.5 text-[11px]">{sharesRows.map((row, index) => <li key={row.organization_id} className="flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-2 text-ink-2"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: ORG_COLORS[index % ORG_COLORS.length] }} /><span className="truncate">{row.organization_name}</span></span><span className="shrink-0 text-right"><b className="block text-ink">{Math.round(row.share)}%</b><span className="text-[10px] text-ink-muted">{moneyCompact(row.net_sales)}</span></span></li>)}</ul>
               </div>)}
           </Panel>
         </Card>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="flex flex-col gap-4 p-[18px]">
+        <Card className="flex flex-col gap-4 p-5">
           <CardHeader title="Inventory status" subtitle={`${num(units)} units monitored`} />
-          <ProgressRow label="Healthy (units)" value={num(orgData?.healthyUnits)} pct={units ? (Number(orgData?.healthyUnits ?? 0) / units) * 100 : 0} color="#18845b" />
-          <ProgressRow label="Low stock (units)" value={num(orgData?.lowStockUnits)} pct={units ? (Number(orgData?.lowStockUnits ?? 0) / units) * 100 : 0} color="#b76a13" />
-          <ProgressRow label="Out of stock (products)" value={num(outOfStock)} pct={orgData?.productsCount ? (outOfStock / Number(orgData.productsCount)) * 100 : 0} color="#c53d4d" />
+          <Panel loading={overview.loading} error={overview.error} onRetry={overview.reload} skeleton={130}>
+            <StockHealth healthy={orgData?.healthyUnits} low={orgData?.lowStockUnits} out={outOfStock} />
+          </Panel>
         </Card>
-        <Card className="flex flex-col gap-3 p-[18px]">
-          <Panel loading={todayTransactions.loading} error={todayTransactions.error} onRetry={todayTransactions.reload}>
+        <Card className="flex flex-col gap-3 p-5">
+          <Panel loading={todayTransactions.loading} error={todayTransactions.error} onRetry={todayTransactions.reload} skeleton={190}>
             <CardHeader title="Transaction activity" subtitle={`Today · ${num(rowsFrom(todayTransactions.data).length)} transactions`} />
             <HourlyBars data={bucketHours(hourlyRows, new Date().getHours())} />
           </Panel>
         </Card>
-        <Card className="flex flex-col gap-3 p-[18px]">
+        <Card className="flex flex-col gap-3 p-5">
           <CardHeader title="Top-selling products" subtitle="Ranked by recorded lifetime revenue" />
-          <Panel loading={overview.loading} error={overview.error} onRetry={overview.reload}>
+          <Panel loading={overview.loading} error={overview.error} onRetry={overview.reload} skeleton={160}>
             {topProducts.length === 0 ? <p className="py-6 text-center text-[12px] text-ink-muted">No completed product sales found.</p> : (
-              <ol className="space-y-2.5">{topProducts.slice(0, 4).map((product, index) => <li key={`${product.organization_id || ''}-${product.product_key || product.product_name}`} className="flex items-center justify-between gap-2 text-[12px]"><span className="flex min-w-0 items-center gap-2.5"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-brand-wash text-[11px] text-brand">{index + 1}</span><span className="min-w-0"><span className="block truncate text-ink-2">{product.product_name}</span>{product.organization_name && <span className="block truncate text-[10px] text-ink-muted">{product.organization_name}</span>}</span></span><b className="shrink-0 text-ink">{moneyCompact(product.revenue)}</b></li>)}</ol>)}
+              <RankedBars items={topProducts.slice(0, 5).map((product) => ({ key: `${product.organization_id || ''}-${product.product_key || product.product_name}`, label: product.product_name, sub: product.organization_name, value: product.revenue }))} />)}
           </Panel>
         </Card>
       </div>
@@ -236,7 +247,7 @@ export default function Dashboard() {
         </Panel>
       </section>
 
-      <Card className="p-[18px]">
+      <Card className="p-5">
         <CardHeader title="Recent activity" subtitle={`Latest sales transactions · ${scopeName}`} action={<Link to="/transactions" className="flex items-center gap-1 text-[11px] text-brand hover:underline">Open transactions <ArrowRight size={12} /></Link>} />
         <Panel loading={recentTransactions.loading} error={recentTransactions.error} onRetry={recentTransactions.reload}>
           {recentRows.length === 0 ? <p className="py-6 text-center text-[12px] text-ink-muted">No transactions recorded yet.</p> : (
