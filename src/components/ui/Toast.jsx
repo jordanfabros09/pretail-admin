@@ -35,7 +35,7 @@ export function ToastProvider({ children }) {
         {items.map((t) => {
           const s = STYLES[t.type]
           return (
-            <div key={t.id} className="pointer-events-auto flex items-start gap-3 rounded-card border border-line bg-white p-3 shadow-modal">
+            <div key={t.id} className="pointer-events-auto flex items-start gap-3 rounded-card border border-line bg-panel p-3 shadow-modal">
               <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', s.chip)}><s.icon size={16} /></div>
               <div className="min-w-0 flex-1">
                 <p className="text-[12px] font-bold text-ink">{t.title}</p>

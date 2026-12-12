@@ -3,7 +3,7 @@ export default function ChartTooltip({ active, payload, label, title, format = (
   if (!active || !payload?.length) return null
   const heading = typeof title === 'function' ? title(payload[0]?.payload, label) : title ?? label
   return (
-    <div className="min-w-[120px] rounded-lg border border-line bg-white px-3 py-2 text-[11px] shadow-modal">
+    <div className="min-w-[120px] rounded-lg border border-line bg-panel px-3 py-2 text-[11px] shadow-modal">
       {heading && <p className="mb-1 font-semibold text-ink">{heading}</p>}
       {payload.map((p) => (
         <p key={p.dataKey} className="flex items-center justify-between gap-4 text-ink-2">

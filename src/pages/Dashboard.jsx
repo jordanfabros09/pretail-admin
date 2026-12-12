@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Building2, Package, Users, ContactRound, CreditCard, Boxes, BadgeDollarSign, Download, TriangleAlert, ArrowRight } from 'lucide-react'
+import { Building2, Package, Users, ContactRound, CreditCard, Boxes, BadgeDollarSign, Download, TriangleAlert, ArrowRight, CheckCircle2, Clock3, RotateCcw, XCircle } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Card, { CardHeader } from '../components/ui/Card'
 import Badge from '../components/ui/Badge'
@@ -25,18 +25,14 @@ import { bucketHours, greeting, withShares } from '../lib/dashboardData'
 import { isNegativeChange, money, moneyCompact, num, pctChange, timeAgo } from '../lib/format'
 import { ORG_COLORS } from '../lib/theme'
 import { toCsv, downloadCsv } from '../lib/csv'
+import { buildMonthlySalesRows, firstDayOfMonthOffset } from '../lib/monthlySales'
 
 function rowsFrom(response) {
   return Array.isArray(response?.data) ? response.data : []
 }
 
-function firstDayOfMonthOffset(offset, today = new Date()) {
-  const date = new Date(today.getFullYear(), today.getMonth() - offset, 1)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-01`
-}
-
-function monthLabel(date) {
-  return new Intl.DateTimeFormat('en-US', { month: 'short' }).format(date)
+function monthLabel(date, includeYear = false) {
+  return new Intl.DateTimeFormat('en-US', includeYear ? { month: 'short', year: '2-digit' } : { month: 'short' }).format(date)
 }
 
 function Panel({ loading, error, onRetry, children, className = '', skeleton = 120 }) {
@@ -45,14 +41,50 @@ function Panel({ loading, error, onRetry, children, className = '', skeleton = 1
   return children
 }
 
+const TRANSACTION_STATES = [
+  { key: 'completed', label: 'Completed', className: 'bg-success', pillClass: 'bg-success-soft text-success', Icon: CheckCircle2 },
+  { key: 'pending', label: 'Pending', className: 'bg-warning', pillClass: 'bg-warning-soft text-warning', Icon: Clock3 },
+  { key: 'cancelled', label: 'Cancelled', className: 'bg-danger', pillClass: 'bg-danger-soft text-danger', Icon: XCircle },
+  { key: 'refunded', label: 'Refunded', className: 'bg-violet', pillClass: 'bg-violet-soft text-violet', Icon: RotateCcw },
+]
+
+function TransactionStatusCard({ rows, loading, error, onRetry, rangeLabel }) {
+  const counts = TRANSACTION_STATES.map((state) => ({
+    ...state,
+    count: rows.filter((row) => String(row.status || '').trim().toLowerCase() === state.key).length,
+  }))
+  const total = counts.reduce((sum, item) => sum + item.count, 0)
+  return (
+    <Card className="flex min-w-0 flex-col gap-4 p-5">
+      <CardHeader title="Transaction outcome" subtitle={`Recorded order status · ${rangeLabel}`} />
+      <Panel loading={loading} error={error} onRetry={onRetry} skeleton={140}>
+        <div className="flex items-center justify-between gap-3">
+          <div><p className="text-[27px] font-bold leading-none tracking-tight text-ink tabular-nums">{num(total)}</p><p className="mt-1 text-[10px] text-ink-muted">Transactions in range</p></div>
+          <Badge tone={total ? 'info' : 'neutral'}>{total ? `${counts[0].count ? Math.round((counts[0].count / total) * 100) : 0}% completed` : 'No activity'}</Badge>
+        </div>
+        <div className="flex h-2.5 overflow-hidden rounded-full bg-surface" aria-label="Transaction status distribution">
+          {counts.map((item) => item.count > 0 && <span key={item.key} className={`${item.className} h-full first:rounded-l-full last:rounded-r-full`} style={{ width: `${(item.count / Math.max(total, 1)) * 100}%` }} title={`${item.label}: ${item.count}`} />)}
+        </div>
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-3">
+          {counts.map((item) => <li key={item.key} className="flex min-w-0 items-center gap-2">
+            <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${item.pillClass}`}><item.Icon size={14} /></span>
+            <span className="min-w-0"><span className="block truncate text-[10px] text-ink-muted">{item.label}</span><b className="block text-[15px] leading-tight text-ink tabular-nums">{num(item.count)}</b></span>
+          </li>)}
+        </ul>
+      </Panel>
+    </Card>
+  )
+}
+
 export default function Dashboard() {
   const toast = useToast()
   const { profile } = useAuth()
   const [range, setRange] = useState(() => presetRange('month'))
+  const [monthlyMonths, setMonthlyMonths] = useState(60)
   const [org, setOrg] = useState('all')
   const ok = isValidRange(range)
   const today = localISO()
-  const monthlyFrom = firstDayOfMonthOffset(7)
+  const monthlyFrom = firstDayOfMonthOffset(monthlyMonths - 1)
   const prior = previousRange(range)
   const organizationOptionsQuery = useQuery(() => companyOrgApi('organizations'), [], { peek: () => companyOrgApi.peek('organizations') })
   const organizationOptions = useMemo(() => organizationOptionsQuery.data?.data || [], [organizationOptionsQuery.data])
@@ -79,30 +111,18 @@ export default function Dashboard() {
   const salesChange = periodData && previousData ? pctChange(periodData.completed_amount, previousData.completed_amount) : null
   const txnChange = periodData && previousData ? pctChange(periodData.total_count, previousData.total_count) : null
 
-  const monthlyRows = useMemo(() => {
-    const monthlyMap = new Map()
-    for (const transaction of rowsFrom(monthlyTransactions.data)) {
-      if (transaction.status !== 'completed') continue
-      const monthKey = String(transaction.transaction_date || '').slice(0, 7)
-      if (!/^\d{4}-\d{2}$/.test(monthKey)) continue
-      monthlyMap.set(monthKey, (monthlyMap.get(monthKey) || 0) + Number(transaction.total_amount ?? 0))
-    }
-    return Array.from({ length: 8 }, (_, index) => {
-      const date = new Date()
-      date.setDate(1)
-      date.setMonth(date.getMonth() - (7 - index))
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-      return { month: `${key}-01`, net_sales: monthlyMap.get(key) || 0 }
-    })
-  }, [monthlyTransactions.data])
+  const monthlyRows = useMemo(
+    () => buildMonthlySalesRows(rowsFrom(monthlyTransactions.data), monthlyMonths),
+    [monthlyTransactions.data, monthlyMonths],
+  )
 
   const currentMonth = monthlyRows.at(-1)
   const previousMonth = monthlyRows.at(-2)
   const monthDiff = currentMonth && previousMonth ? Number(currentMonth.net_sales) - Number(previousMonth.net_sales) : null
   const monthlyAverage = monthlyRows.length ? monthlyRows.reduce((sum, row) => sum + Number(row.net_sales), 0) / monthlyRows.length : 0
   const bestRow = monthlyRows.reduce((best, row) => (Number(row.net_sales) > Number(best?.net_sales ?? 0) ? row : best), null)
-  const bestMonth = bestRow ? { name: monthLabel(new Date(`${bestRow.month}T00:00:00`)), value: Number(bestRow.net_sales) } : null
-  const previousMonthName = previousMonth ? monthLabel(new Date(`${previousMonth.month}T00:00:00`)) : ''
+  const bestMonth = bestRow ? { name: monthLabel(new Date(`${bestRow.month}T00:00:00`), monthlyMonths > 12), value: Number(bestRow.net_sales) } : null
+  const previousMonthName = previousMonth ? monthLabel(new Date(`${previousMonth.month}T00:00:00`), monthlyMonths > 12) : ''
   const currentMonthName = currentMonth ? new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date(`${currentMonth.month}T00:00:00`)) : ''
   const salesByOrganization = useMemo(() => (performance.data || []).map((row) => ({
     organization_id: row.organization_id,
@@ -122,7 +142,9 @@ export default function Dashboard() {
     return counts.map((count, hour) => ({ hour, txn_count: count }))
   }, [todayTransactions.data])
   const recentRows = rowsFrom(recentTransactions.data)
+  const historyRows = rowsFrom(monthlyTransactions.data)
   const topProducts = Array.isArray(orgData?.topProducts) ? orgData.topProducts : []
+  const historyLabel = monthlyMonths === 12 ? 'last 12 months' : monthlyMonths === 36 ? 'last 3 years' : 'last 5 years'
 
   const exportSummary = () => {
     if (!ok || !orgData || !periodData) return toast.error('Nothing to export yet', 'Wait for the dashboard to finish loading.')
@@ -186,7 +208,7 @@ export default function Dashboard() {
 
       <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
         <Card className="flex flex-col gap-3 p-5">
-          <CardHeader title="Monthly sales" subtitle="Completed sales · last 8 months" action={monthDiff !== null && <Badge tone={monthDiff >= 0 ? 'success' : 'danger'}>{monthDiff >= 0 ? '▲ +' : '▼ −'}{moneyCompact(Math.abs(monthDiff))} vs {previousMonthName}</Badge>} />
+          <CardHeader title="Monthly sales" subtitle={`Completed sales · last ${monthlyMonths === 12 ? '12 months' : monthlyMonths === 36 ? '3 years' : '5 years'}`} action={<div className="flex flex-wrap items-center justify-end gap-1.5">{[12, 36, 60].map((months) => <button key={months} type="button" onClick={() => setMonthlyMonths(months)} aria-pressed={monthlyMonths === months} className={`rounded-md border px-2.5 py-1 text-[10px] font-semibold transition-colors ${monthlyMonths === months ? 'border-brand bg-brand-soft text-brand' : 'border-line text-ink-muted hover:bg-surface'}`}>{months === 12 ? '1Y' : months === 36 ? '3Y' : '5Y'}</button>)}{monthDiff !== null && <Badge tone={monthDiff >= 0 ? 'success' : 'danger'}>{monthDiff >= 0 ? '▲ +' : '▼ −'}{moneyCompact(Math.abs(monthDiff))} vs {previousMonthName}</Badge>}</div>} />
           <Panel loading={monthlyTransactions.loading} error={monthlyTransactions.error} onRetry={monthlyTransactions.reload} skeleton={230}>
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div><p className="text-[28px] font-bold leading-tight tracking-tight text-ink">{money(currentMonth?.net_sales ?? 0)}</p><p className="text-[11px] text-ink-muted">{currentMonthName || 'Current month'} total</p></div>
@@ -210,20 +232,21 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="flex flex-col gap-4 p-5">
+      <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-4">
+        <Card className="flex min-w-0 flex-col gap-4 p-5">
           <CardHeader title="Inventory status" subtitle={`${num(units)} units monitored`} />
           <Panel loading={overview.loading} error={overview.error} onRetry={overview.reload} skeleton={130}>
             <StockHealth healthy={orgData?.healthyUnits} low={orgData?.lowStockUnits} out={outOfStock} />
           </Panel>
         </Card>
-        <Card className="flex flex-col gap-3 p-5">
+        <TransactionStatusCard rows={historyRows} loading={monthlyTransactions.loading} error={monthlyTransactions.error} onRetry={monthlyTransactions.reload} rangeLabel={historyLabel} />
+        <Card className="flex min-w-0 flex-col gap-3 p-5">
           <Panel loading={todayTransactions.loading} error={todayTransactions.error} onRetry={todayTransactions.reload} skeleton={190}>
             <CardHeader title="Transaction activity" subtitle={`Today · ${num(rowsFrom(todayTransactions.data).length)} transactions`} />
             <HourlyBars data={bucketHours(hourlyRows, new Date().getHours())} />
           </Panel>
         </Card>
-        <Card className="flex flex-col gap-3 p-5">
+        <Card className="flex min-w-0 flex-col gap-3 p-5">
           <CardHeader title="Top-selling products" subtitle="Ranked by recorded lifetime revenue" />
           <Panel loading={overview.loading} error={overview.error} onRetry={overview.reload} skeleton={160}>
             {topProducts.length === 0 ? <p className="py-6 text-center text-[12px] text-ink-muted">No completed product sales found.</p> : (

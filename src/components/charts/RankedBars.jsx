@@ -1,7 +1,7 @@
 import { moneyCompact } from '../../lib/format'
 
 // Horizontal ranking bars (top products): each bar is scaled against the best seller.
-export default function RankedBars({ items, color = '#2463eb' }) {
+export default function RankedBars({ items, color = 'var(--chart-brand)' }) {
   const max = Math.max(1, ...items.map((i) => Number(i.value)))
   return (
     <ol className="space-y-3">

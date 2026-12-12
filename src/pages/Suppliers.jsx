@@ -1,8 +1,11 @@
 import { useState } from 'react'
-import { Download, Truck } from 'lucide-react'
+import { Download, Truck, Users, PackageCheck, ClipboardList, Activity } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Button from '../components/ui/Button'
 import DataTable from '../components/ui/DataTable'
+import Card, { CardHeader } from '../components/ui/Card'
+import StatCard from '../components/ui/StatCard'
+import ProgressRow from '../components/ui/ProgressRow'
 import Pagination from '../components/ui/Pagination'
 import FilterBar from '../components/ui/FilterBar'
 import Badge from '../components/ui/Badge'
@@ -23,6 +26,12 @@ export default function Suppliers() {
   const orgs = useQuery(() => companyOrgApi('organizations'), [])
   const q = useDebounce(cleanSearch(search))
   const list = useQuery(() => companyOrgApi('suppliers', { organizationId: org, page, limit: PAGE, search: q }), [page, q, org])
+  const supplierRows = list.data?.data || []
+  const activeOnPage = supplierRows.filter((row) => String(row.status || 'active').toLowerCase() === 'active').length
+  const suppliersWithOrders = supplierRows.filter((row) => Number(row.purchase_order_count || 0) > 0).length
+  const ordersOnPage = supplierRows.reduce((sum, row) => sum + Number(row.purchase_order_count || 0), 0)
+  const activeSuppliers = [...supplierRows].sort((a, b) => Number(b.purchase_order_count || 0) - Number(a.purchase_order_count || 0)).slice(0, 5)
+  const maxSupplierOrders = Math.max(1, ...activeSuppliers.map((row) => Number(row.purchase_order_count || 0)))
   const exportCsv = async () => {
     const response = await companyOrgApi('suppliers', { organizationId: org, page: 1, limit: 5000, search: q })
     downloadCsv(`company-suppliers-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(response.data, [
@@ -48,6 +57,17 @@ export default function Suppliers() {
   ]
   return <>
     <PageHeader crumb="Procurement / Suppliers" title="Supplier directory" description="View supplier contacts and recorded purchase activity across connected organizations." actions={<Button icon={Download} onClick={exportCsv}>Export suppliers</Button>} />
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <StatCard icon={Users} label="Matching suppliers" value={list.error ? '—' : num(list.data?.count)} loading={list.loading} />
+      <StatCard icon={PackageCheck} tone="green" label="Active on this page" value={list.error ? '—' : num(activeOnPage)} loading={list.loading} badge="Current page" />
+      <StatCard icon={Activity} tone="violet" label="With purchase activity" value={list.error ? '—' : num(suppliersWithOrders)} loading={list.loading} badge="Current page" />
+      <StatCard icon={ClipboardList} tone="amber" label="Recorded purchase orders" value={list.error ? '—' : num(ordersOnPage)} loading={list.loading} badge="Current page" />
+    </div>
+    <Card className="flex flex-col gap-3 p-4">
+      <CardHeader title="Supplier activity" subtitle="Purchase-order volume for the suppliers shown on this page" />
+      {list.loading ? <div className="skeleton h-28 rounded-lg" /> : list.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-4 text-center text-[11px] text-danger">Supplier activity could not be loaded. Check the table error below and retry.</p> : activeSuppliers.length && ordersOnPage ? <div className="space-y-3">{activeSuppliers.map((row) => <ProgressRow key={row.id || row.supplier_code} label={row.supplier_name} value={`${num(row.purchase_order_count)} orders`} pct={Number(row.purchase_order_count || 0) / maxSupplierOrders * 100} />)}</div> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">No purchase orders are recorded for the suppliers on this page.</p>}
+      <p className="text-[10px] text-ink-faint">The indicators above are page-level summaries; use the filters and pagination to inspect other supplier records.</p>
+    </Card>
     <FilterBar search={search} onSearch={(v) => { setSearch(v); setPage(1) }} searchPlaceholder="Search supplier, code, or email…" hasFilters={Boolean(search) || org !== 'all'} onClear={() => { setSearch(''); setOrg('all'); setPage(1) }} selects={[{ label: 'Organization', value: org, onChange: (v) => { setOrg(v); setPage(1) }, options: [['all', 'All organizations'], ...((orgs.data?.data ?? []).map((o) => [o.id, o.name]))] }]} />
     <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload}
       empty={<EmptyState icon={Truck} title="No suppliers found" message="Suppliers registered in connected organizations will appear here." />}

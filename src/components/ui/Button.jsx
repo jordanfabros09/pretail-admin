@@ -3,7 +3,7 @@ import { cn } from '../../lib/cn'
 
 const VARIANTS = {
   primary: 'bg-brand text-white border-brand hover:bg-brand-dark hover:border-brand-dark',
-  secondary: 'bg-white text-ink-2 border-line-strong hover:bg-surface',
+  secondary: 'bg-panel text-ink-2 border-line-strong hover:bg-surface',
   danger: 'bg-danger text-white border-danger hover:opacity-90',
   ghost: 'bg-transparent text-ink-muted border-transparent hover:bg-surface',
 }

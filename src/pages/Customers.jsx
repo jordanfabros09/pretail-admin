@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Download, Eye, Mail, TrendingUp, Crown, Users as UsersIcon } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Button from '../components/ui/Button'
-import Card from '../components/ui/Card'
+import Card, { CardHeader } from '../components/ui/Card'
+import ProgressRow from '../components/ui/ProgressRow'
 import Badge from '../components/ui/Badge'
 import DataTable from '../components/ui/DataTable'
 import Pagination from '../components/ui/Pagination'
@@ -89,6 +90,14 @@ export default function Customers() {
         <Kpi label="VIP customers" icon={Crown} loading={kpi.loading} value={num(k?.vip)} badge={k ? pct(k.vip) : null} badgeTone="violet" />
       </div>
 
+      <Card className="flex flex-col gap-3 p-4">
+        <CardHeader title="Customer engagement" subtitle="Activity indicators relative to the full customer base" />
+        {kpi.loading ? <div className="skeleton h-24 rounded-lg" /> : kpi.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-4 text-center text-[11px] text-danger">Customer engagement metrics are unavailable. Check the KPI request and retry.</p> : k?.total ? <div className="grid gap-4 md:grid-cols-3">
+          <ProgressRow label="Active in last 30 days" value={`${num(k.active_30d)} · ${pct(k.active_30d)}`} pct={Number(k.active_30d || 0) / Number(k.total) * 100} color="var(--success)" />
+          <ProgressRow label="VIP customers" value={`${num(k.vip)} · ${pct(k.vip)}`} pct={Number(k.vip || 0) / Number(k.total) * 100} color="var(--violet)" />
+          <ProgressRow label="New in last 30 days" value={`${num(k.new_30d)} · ${pct(k.new_30d)}`} pct={Number(k.new_30d || 0) / Number(k.total) * 100} color="var(--chart-brand)" />
+        </div> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">Customer engagement indicators will appear when customer records are available.</p>}
+      </Card>
       <FilterBar search={search} onSearch={change(setSearch)} searchPlaceholder="Search by name, email, phone or ID…" hasFilters={hasFilters}
         onClear={() => { setSearch(''); setOrg('all'); setStatus('all'); setRange('any'); setSort('recent'); setPage(1) }}
         selects={[
@@ -108,7 +117,7 @@ export default function Customers() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div><h3 className="text-[15px] font-bold text-ink">Customer detail view</h3><p className="text-[11px] text-ink-muted">{selected.customer_code} · {selected.full_name}</p></div>
             <div className="flex gap-2">
-              {selected.email ? <a href={`mailto:${selected.email}`} className="inline-flex h-[38px] items-center gap-2 rounded-lg border border-line-strong bg-white px-3.5 text-[13px] text-ink-2 hover:bg-surface"><Mail size={15} /> Email customer</a> : null}
+              {selected.email ? <a href={`mailto:${selected.email}`} className="inline-flex h-[38px] items-center gap-2 rounded-lg border border-line-strong bg-panel px-3.5 text-[13px] text-ink-2 hover:bg-surface"><Mail size={15} /> Email customer</a> : null}
               <Button variant="ghost" onClick={() => setSelected(null)}>Close</Button>
             </div>
           </div>

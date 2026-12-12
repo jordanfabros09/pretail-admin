@@ -12,7 +12,7 @@ export default function OrgDonut({ data, centerLabel, caption = 'Total sales' })
         <PieChart>
           <Pie data={rows.length ? rows : [{ organization_name: 'none', net_sales: 1 }]} dataKey="net_sales" nameKey="organization_name" innerRadius={52} outerRadius={74}
             paddingAngle={rows.length > 1 ? 3 : 0} cornerRadius={rows.length > 1 ? 5 : 0} stroke="none" startAngle={90} endAngle={-270} animationDuration={700}>
-            {(rows.length ? rows : [{}]).map((row, i) => <Cell key={i} fill={rows.length ? row.color : '#e2e8f0'} />)}
+            {(rows.length ? rows : [{}]).map((row, i) => <Cell key={i} fill={rows.length ? row.color : 'var(--chart-grid)'} />)}
           </Pie>
           {rows.length > 0 && <Tooltip content={<ChartTooltip title={(row) => row?.organization_name} name="Sales" format={(v) => money(v)} />} />}
         </PieChart>

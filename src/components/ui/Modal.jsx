@@ -41,7 +41,7 @@ export default function Modal({ open, onClose, title, description, icon: Icon, i
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-navy/50" onClick={onClose} />
-      <div ref={box} tabIndex={-1} className={cn('relative max-h-[90vh] w-full overflow-y-auto rounded-card border border-line bg-white p-5 shadow-modal outline-none', width)}>
+      <div ref={box} tabIndex={-1} className={cn('relative max-h-[90vh] w-full overflow-y-auto rounded-card border border-line bg-panel p-5 shadow-modal outline-none', width)}>
         <div className="mb-4 flex items-start gap-3">
           {Icon && (
             <div className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',

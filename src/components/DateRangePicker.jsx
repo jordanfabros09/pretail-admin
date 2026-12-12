@@ -21,7 +21,7 @@ export default function DateRangePicker({ value, onChange, align = 'right' }) {
     <div ref={ref} className="relative">
       <Button icon={CalendarDays} onClick={() => setOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={open} aria-label={`Date range: ${formatRange(value)}`}>{formatRange(value)}</Button>
       {open && (
-        <div role="dialog" aria-label="Choose a date range" className={`absolute top-full z-30 mt-2 w-72 rounded-card border border-line bg-white p-3 shadow-modal ${align === 'right' ? 'right-0' : 'left-0'}`}>
+        <div role="dialog" aria-label="Choose a date range" className={`absolute top-full z-30 mt-2 w-72 rounded-card border border-line bg-panel p-3 shadow-modal ${align === 'right' ? 'right-0' : 'left-0'}`}>
           <div className="grid grid-cols-2 gap-1.5">
             {PRESETS.map((p) => (
               <button key={p.id} onClick={() => { onChange(p.range(new Date())); setOpen(false) }}

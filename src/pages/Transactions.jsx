@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom'
 import { Download, CreditCard } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import Button from '../components/ui/Button'
-import Card from '../components/ui/Card'
+import Card, { CardHeader } from '../components/ui/Card'
+import ProgressRow from '../components/ui/ProgressRow'
 import Badge from '../components/ui/Badge'
 import DataTable from '../components/ui/DataTable'
 import Pagination from '../components/ui/Pagination'
@@ -52,6 +53,14 @@ export default function Transactions() {
   const hasFilters = Boolean(search || status !== 'all' || method !== 'all' || from !== daysAgo(29) || to !== iso(new Date()))
   const k = kpi.data
   const pct = (n) => (k?.total_count ? `${((n / k.total_count) * 100).toFixed(1)}%` : '0%')
+  const statusRows = [
+    { label: 'Completed', count: Number(k?.completed_count || 0), tone: 'success' },
+    { label: 'Pending', count: Number(k?.pending_count || 0), tone: 'warning' },
+    { label: 'Refunded / cancelled', count: Number(k?.refunded_count || 0), tone: 'danger' },
+  ]
+  const otherCount = Math.max(0, Number(k?.total_count || 0) - statusRows.reduce((sum, item) => sum + item.count, 0))
+  if (otherCount) statusRows.push({ label: 'Other statuses', count: otherCount, tone: 'neutral' })
+  const statusTone = { success: 'var(--success)', warning: 'var(--warning)', danger: 'var(--danger)', neutral: 'var(--ink-faint)' }
 
   const exportCsv = async () => {
     try {
@@ -90,6 +99,14 @@ export default function Transactions() {
         <Kpi label="Pending" loading={kpi.loading} count={k?.pending_count} amount={k?.pending_amount} pct={pct(k?.pending_count)} badgeTone="warning" />
         <Kpi label="Refunded / cancelled" loading={kpi.loading} count={k?.refunded_count} amount={k?.refunded_amount} pct={pct(k?.refunded_count)} badgeTone="danger" />
       </div>
+
+      <Card className="flex flex-col gap-3 p-4">
+        <CardHeader title="Transaction status distribution" subtitle={`Status mix for ${from} through ${to}`} />
+        {kpi.loading ? <div className="skeleton h-24 rounded-lg" /> : kpi.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-4 text-center text-[11px] text-danger">Transaction status summary is unavailable. Check the KPI error above and retry.</p> : statusRows.length && Number(k?.total_count || 0) > 0 ? <div className="space-y-3">
+          <div className="flex h-3 overflow-hidden rounded-full bg-surface" role="img" aria-label={statusRows.map((item) => `${item.label}: ${item.count}`).join(', ')}>{statusRows.filter((item) => item.count > 0).map((item) => <span key={item.label} style={{ width: `${item.count / Number(k.total_count) * 100}%`, background: statusTone[item.tone] }} />)}</div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{statusRows.map((item) => <ProgressRow key={item.label} label={item.label} value={`${num(item.count)} · ${pct(item.count)}`} pct={Number(k?.total_count || 0) ? item.count / Number(k.total_count) * 100 : 0} color={statusTone[item.tone]} />)}</div>
+        </div> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">No transactions were recorded in this date range.</p>}
+      </Card>
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-40"><Field label="From" htmlFor="t-from"><Input id="t-from" type="date" value={from} max={to} onChange={(e) => change(setFrom)(e.target.value)} /></Field></div>

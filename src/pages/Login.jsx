@@ -85,10 +85,10 @@ export default function Login() {
   const heading = step === 'mfa' ? 'Two-factor verification' : step === 'forgot' ? 'Reset your password' : 'Super Admin Portal'
   const blurb = step === 'mfa' ? 'Open your authenticator app and enter the 6-digit code for P Retail Company.'
     : step === 'forgot' ? 'Enter your account email and we’ll send you a reset link.'
-    : 'Sign in to manage operations, teams, and performance across all three retail organizations.'
+    : 'Sign in to manage operations, teams, and performance across your retail organizations.'
 
   return (
-    <div className="flex min-h-full bg-white">
+    <div className="flex min-h-full bg-panel text-ink transition-colors">
       {/* Left: authentication */}
       <section className="flex w-full flex-col justify-between px-6 pb-11 pt-[54px] sm:px-12 lg:w-[620px] lg:shrink-0 lg:px-[92px]">
         <div className="flex items-center gap-3">
@@ -149,7 +149,7 @@ export default function Login() {
               <div className="flex items-center justify-between text-[12px]">
                 <label className="flex cursor-pointer items-center gap-2 text-ink-2">
                   <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="peer sr-only" />
-                  <span className="flex h-4 w-4 items-center justify-center rounded-[3px] border border-line-strong bg-white text-white peer-checked:border-brand peer-checked:bg-brand peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brand">
+                  <span className="flex h-4 w-4 items-center justify-center rounded-[3px] border border-line-strong bg-panel text-panel peer-checked:border-brand peer-checked:bg-brand peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brand">
                     {remember && <Check size={11} strokeWidth={3} />}
                   </span>
                   Remember me for 30 days
@@ -208,18 +208,17 @@ export default function Login() {
       </section>
 
       {/* Right: introduction panel (hidden below 1024px) */}
-      <section
-        className="relative hidden flex-1 flex-col justify-between overflow-hidden bg-navy bg-cover bg-center p-[54px] lg:flex"
-        style={{ backgroundImage: "url('/images/login-hero.jpg')" }}
-      >
-        <div className="absolute inset-0" style={{ background: 'linear-gradient(to bottom, rgba(15,27,51,.95), rgba(23,70,179,.66))' }} />
-        <div className="relative inline-flex w-fit items-center gap-2 rounded-full border border-white/15 bg-white/[0.09] px-3 py-[7px] text-[10px] text-white">
-          <span className="h-[7px] w-[7px] rounded-full bg-[#34d399]" /> LIVE OPERATIONS · ALL SYSTEMS NORMAL
+      <section className="relative hidden flex-1 flex-col justify-between overflow-hidden bg-[#101d32] p-[54px] lg:flex">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-70" style={{ background: 'radial-gradient(ellipse at 82% 18%, rgba(62,115,194,.28), transparent 34%), radial-gradient(ellipse at 12% 88%, rgba(27,120,112,.16), transparent 35%)' }} />
+        <div aria-hidden="true" className="pointer-events-none absolute -right-28 top-1/4 h-[460px] w-[460px] rounded-full border border-white/[0.07]" />
+        <div aria-hidden="true" className="pointer-events-none absolute -right-12 top-[31%] h-[320px] w-[320px] rounded-full border border-white/[0.07]" />
+        <div className="relative inline-flex w-fit items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-[7px] text-[10px] text-white">
+          <span className="h-[7px] w-[7px] rounded-full bg-[#34d399]" /> SUPER ADMIN WORKSPACE
         </div>
         <div className="relative flex max-w-[650px] flex-col gap-6">
           <h2 className="text-[40px] leading-[1.15] text-white">One command center for every retail operation.</h2>
           <p className="max-w-[560px] text-[15px] leading-[1.6] text-[#dce6f5]">
-            Monitor sales, protect inventory, support teams, and compare Electronics, Clothing, and Furniture.
+            Monitor sales, protect inventory, support teams, and compare performance across the company.
           </p>
           <div className="grid grid-cols-3 gap-3">
             {ORGS.map((o) => (

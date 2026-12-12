@@ -4,6 +4,7 @@ import AppShell from './components/layout/AppShell'
 import Login from './pages/Login'
 import ResetPassword from './pages/ResetPassword'
 import ProtectedRoute from './components/ProtectedRoute'
+import { ThemeProvider } from './context/ThemeContext'
 
 // Each screen is downloaded only when it is first opened, so the first page loads fast.
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -20,7 +21,7 @@ const Transactions = lazy(() => import('./pages/Transactions'))
 const Reports = lazy(() => import('./pages/Reports'))
 const ActivityLogs = lazy(() => import('./pages/ActivityLogs'))
 const Settings = lazy(() => import('./pages/Settings'))
-export default function App() {
+function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
@@ -48,4 +49,9 @@ export default function App() {
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   )
+}
+
+// Keep the user's appearance preference active on sign-in, password reset, and every protected page.
+export default function App() {
+  return <ThemeProvider><AppRoutes /></ThemeProvider>
 }
