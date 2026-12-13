@@ -312,7 +312,30 @@ function aggregateReports(items) {
   if (!quantityAggregationSafe)
     output.purchases.quantity_note =
       "Quantities use different units across sources and are not added together.";
-  if (!output.sales.profit_available) output.sales.profit = null;
+  if (!output.sales.profit_available) {
+    output.sales.profit = null;
+    // Some organizations (e.g. Furniture) do not record product costs. Report the profit of the organizations
+    // that do, together with how much of the sales revenue that covers, instead of a blank card.
+    const tracked = items.filter(
+      (r) => r.sales?.profit_available !== false && r.sales?.profit != null,
+    );
+    if (tracked.length) {
+      const salesOf = tracked.map((r) => r.sales);
+      const amount = sum(salesOf, "amount");
+      output.sales.partial = {
+        amount,
+        cost: sum(salesOf, "cost"),
+        profit: sum(salesOf, "profit"),
+        is_estimate: salesOf.some((x) => x.profit_is_estimate),
+        sources: tracked.length,
+        total_sources: items.length,
+        coverage_percent:
+          output.sales.amount > 0
+            ? Math.round((amount / output.sales.amount) * 100)
+            : 0,
+      };
+    }
+  }
   return output;
 }
 
