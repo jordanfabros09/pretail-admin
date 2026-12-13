@@ -14,6 +14,7 @@ import { cleanSearch } from '../lib/db'
 import { supabase } from '../lib/supabaseClient'
 import { org1Api } from '../lib/org1Api'
 import { org2Api } from '../lib/org2Api'
+import { org3Api } from '../lib/org3Api'
 import { num } from '../lib/format'
 import { cachedGet, makeKey, peekCache } from '../lib/apiCache'
 import { prefetchOrganization } from '../lib/prefetchOrganization'
@@ -31,25 +32,30 @@ function orgMoney(value, currency = 'PHP') {
 async function loadDirectory() {
   if (!supabase) throw new Error('Super Admin database is not configured.')
   const centralPromise = supabase.from('organizations').select('id,short_code,name,description,is_active').order('name')
-  const [central, elDirectory, clDirectory, elOverview, clOverview] = await Promise.all([
+  const [central, elDirectory, clDirectory, fuDirectory, elOverview, clOverview, fuOverview] = await Promise.all([
     centralPromise,
     org1Api('organizations').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
     org2Api('organizations').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+    org3Api('organizations').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
     org1Api('overview').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
     org2Api('overview').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+    org3Api('overview').then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
   ])
   if (central.error) throw central.error
   const centralRows = central.data
   const el = elDirectory.status === 'fulfilled' ? elDirectory.value?.data?.[0] : null
   const cl = clDirectory.status === 'fulfilled' ? clDirectory.value?.data?.[0] : null
+  const fu = fuDirectory.status === 'fulfilled' ? fuDirectory.value?.data?.[0] : null
   const summaries = {
     EL: el && elOverview.status === 'fulfilled' ? elOverview.value : null,
     CL: cl && clOverview.status === 'fulfilled' ? clOverview.value : null,
+    FU: fu && fuOverview.status === 'fulfilled' ? fuOverview.value : null,
   }
   const data = (centralRows || []).map((row) => {
     const isElectronics = row.short_code === 'EL'
     const isClothing = row.short_code === 'CL'
-    const sourceRecord = isElectronics ? el : isClothing ? cl : null
+    const isFurniture = row.short_code === 'FU'
+    const sourceRecord = isElectronics ? el : isClothing ? cl : isFurniture ? fu : null
     const summary = summaries[row.short_code] || null
     return {
       id: isElectronics ? (sourceRecord?.id || ORG1_ID) : row.id,
@@ -58,9 +64,9 @@ async function loadDirectory() {
       name: row.name,
       org_name: sourceRecord?.org_name || row.name,
       description: row.description,
-      currency_code: sourceRecord?.currency_code || (isClothing ? 'PHP' : 'USD'),
+      currency_code: sourceRecord?.currency_code || ((isClothing || isFurniture) ? 'PHP' : 'USD'),
       connected: Boolean(sourceRecord),
-      source: isElectronics && sourceRecord ? 'organization_1' : isClothing && sourceRecord ? 'organization_2' : null,
+      source: isElectronics && sourceRecord ? 'organization_1' : isClothing && sourceRecord ? 'organization_2' : isFurniture && sourceRecord ? 'organization_3' : null,
       products_count: Number(summary?.productsCount || 0),
       staff_count: Number(summary?.staffCount || 0),
       customers_count: Number(summary?.customersCount || 0),
@@ -71,6 +77,7 @@ async function loadDirectory() {
   const warnings = []
   if (elDirectory.status === 'rejected') warnings.push(`Electronics: ${elDirectory.reason?.message || 'Not connected'}`)
   if (clDirectory.status === 'rejected') warnings.push(`Clothing: ${clDirectory.reason?.message || 'Not connected'}`)
+  if (fuDirectory.status === 'rejected') warnings.push(`Furniture: ${fuDirectory.reason?.message || 'Not connected'}`)
   return { count: data.length, data, warnings }
 }
 
@@ -116,7 +123,7 @@ export default function Organizations() {
         <span className="hidden text-[10px] text-ink-faint sm:block">Revenue is shown in each organization’s source currency</span>
       </div>
       {directory.loading ? <div className="grid gap-3 lg:grid-cols-2">{[0, 1].map((i) => <div key={i} className="skeleton h-36 rounded-card" />)}</div> : connected.length ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {connected.map((org) => {
             const maxSales = Math.max(1, ...connected.map((item) => Number(item.sales_amount || 0)))
             const pct = Math.max(0, Math.min(100, Number(org.sales_amount || 0) / maxSales * 100))

@@ -70,7 +70,7 @@ export default function Transactions() {
         { header: 'Transaction ID', value: (r) => r.txn_code }, { header: 'Date', value: (r) => r.occurred_at }, { header: 'Customer', value: (r) => r.customer_name },
         { header: 'Organization', value: (r) => r.organization_name }, { header: 'Items', value: (r) => r.item_count }, { header: 'First product', value: (r) => r.first_product },
         { header: 'Subtotal', value: (r) => r.subtotal }, { header: 'Discount', value: (r) => r.discount }, { header: 'Total', value: (r) => r.total },
-        { header: 'Payment', value: (r) => paymentText(r) }, { header: 'Status', value: (r) => r.status }, { header: 'Staff', value: (r) => r.staff_name },
+        { header: 'Payment', value: (r) => paymentText(r) }, { header: 'Status', value: (r) => r.display_status || r.status }, { header: 'Staff', value: (r) => r.staff_name },
       ]))
       toast.success('Export ready', `${rows.length} transactions exported${rows.length === 5000 ? ' (first 5,000)' : ''}.`)
     } catch { toast.error('Couldn’t export transactions', 'Please try again.') }
@@ -84,7 +84,7 @@ export default function Transactions() {
     { key: 'first_product', header: 'Product', render: (t) => `${t.first_product ?? '—'}${t.item_count > 1 ? ` +${t.item_count - 1} more` : ''}` },
     { key: 'total', header: 'Amount', render: (t) => money(t.total) },
     { key: 'payment', header: 'Payment', render: (t) => paymentText(t) },
-    { key: 'status', header: 'Status', render: (t) => <TxnStatusBadge status={t.status} /> },
+    { key: 'status', header: 'Status', render: (t) => t.display_status ? <Badge tone={t.status === 'completed' ? 'success' : t.status === 'cancelled' ? 'danger' : t.status === 'refunded' ? 'violet' : 'warning'}>{t.display_status}</Badge> : <TxnStatusBadge status={t.status} /> },
     { key: 'staff_name', header: 'Staff', render: (t) => t.staff_name ?? '—' },
   ]
 

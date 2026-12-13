@@ -87,14 +87,14 @@ export default function Customers() {
         <Kpi label="Total customers" icon={UsersIcon} loading={kpi.loading} value={num(k?.total)} badge={k ? `+${num(k.new_30d)} in 30 days` : null} badgeTone="success" />
         <Kpi label="Active in last 30 days" icon={TrendingUp} loading={kpi.loading} value={num(k?.active_30d)} badge={k ? pct(k.active_30d) : null} badgeTone="info" />
         <Kpi label="Average lifetime value" icon={TrendingUp} loading={kpi.loading} value={money(k?.avg_lifetime)} sub="Completed purchases only" />
-        <Kpi label="VIP customers" icon={Crown} loading={kpi.loading} value={num(k?.vip)} badge={k ? pct(k.vip) : null} badgeTone="violet" />
+        <Kpi label={k?.vip_available === false ? 'VIP customers · partial coverage' : 'VIP customers'} icon={Crown} loading={kpi.loading} value={k?.vip_available === false ? 'Not fully tracked' : num(k?.vip)} badge={k?.vip_available === false ? null : (k ? pct(k.vip) : null)} badgeTone="violet" />
       </div>
 
       <Card className="flex flex-col gap-3 p-4">
         <CardHeader title="Customer engagement" subtitle="Activity indicators relative to the full customer base" />
         {kpi.loading ? <div className="skeleton h-24 rounded-lg" /> : kpi.error ? <p role="alert" className="rounded-lg bg-danger-soft px-3 py-4 text-center text-[11px] text-danger">Customer engagement metrics are unavailable. Check the KPI request and retry.</p> : k?.total ? <div className="grid gap-4 md:grid-cols-3">
           <ProgressRow label="Active in last 30 days" value={`${num(k.active_30d)} · ${pct(k.active_30d)}`} pct={Number(k.active_30d || 0) / Number(k.total) * 100} color="var(--success)" />
-          <ProgressRow label="VIP customers" value={`${num(k.vip)} · ${pct(k.vip)}`} pct={Number(k.vip || 0) / Number(k.total) * 100} color="var(--violet)" />
+          {k.vip_available === false ? <div className="rounded-lg bg-surface px-3 py-2 text-[11px] text-ink-muted">VIP or membership segments are not stored by every connected organization, so a company-wide total is unavailable.</div> : <ProgressRow label="VIP customers" value={`${num(k.vip)} · ${pct(k.vip)}`} pct={Number(k.vip || 0) / Number(k.total) * 100} color="var(--violet)" />}
           <ProgressRow label="New in last 30 days" value={`${num(k.new_30d)} · ${pct(k.new_30d)}`} pct={Number(k.new_30d || 0) / Number(k.total) * 100} color="var(--chart-brand)" />
         </div> : <p className="rounded-lg bg-surface px-3 py-4 text-center text-[11px] text-ink-muted">Customer engagement indicators will appear when customer records are available.</p>}
       </Card>

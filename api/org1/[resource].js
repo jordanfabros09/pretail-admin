@@ -913,6 +913,7 @@ async function overview(db) {
     healthyUnits,
     lowStockUnits,
     inventoryValue: number(summary.inventory_value),
+    inventoryValueBasis: 'cost_price',
     lowStock: number(summary.low_stock_count),
     outOfStock: outOfStockProducts,
     purchaseAmount: number(

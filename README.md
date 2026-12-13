@@ -76,3 +76,8 @@ The Super Admin dashboard reads Organization 1 operational data through a protec
 The Super Admin portal can now read P Retail Clothing's separate operational Supabase database through the protected, read-only Vercel API in `api/org2/[resource].js`. Configure the server-only `ORG2_SUPABASE_URL` and `ORG2_SUPABASE_SERVICE_ROLE_KEY` variables and redeploy. See [ORG2_CLOTHING_CONNECTION_SETUP.md](./ORG2_CLOTHING_CONNECTION_SETUP.md) for the exact setup and verification steps.
 
 The Clothing Admin remains the system of record for products, inventory, customers, suppliers, purchases, sales, and staff. The Super Admin portal does not write to the Clothing database or copy those records into the central database.
+
+
+## Organization 3 — Furniture
+
+Furniture uses a separate Supabase project. The portal reads its retail, raw-material purchasing, inventory, manufacturing, quality, and logistics data through the protected, read-only Vercel API in `api/org3/[resource].js`. The organization detail view includes dedicated Materials, Purchases, Manufacturing, Production Materials, Inventory Movements, Deliveries, Delivery Events, Drivers, Vehicles, and Quality tabs. Configure the server-only `ORG3_SUPABASE_URL` and `ORG3_SUPABASE_SERVICE_ROLE_KEY` variables and redeploy. See [ORG3_FURNITURE_CONNECTION_SETUP.md](./ORG3_FURNITURE_CONNECTION_SETUP.md). The Furniture operational application remains the system of record; Super Admin does not write to its database.

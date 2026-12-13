@@ -422,7 +422,7 @@ async function buildReport(db, scope, catalogData, txData, purchaseRows) {
     products_count: catalogData.products.length,
     sales: { amount: revenue, cost: estimatedCost, profit: revenue - estimatedCost, profit_is_estimate: true, transactions: completed.length, units },
     inventory: { units: inventoryUnits, value: inventoryValue, healthy_units: catalogData.products.filter((p) => p.stock_quantity > p.reorder_threshold).reduce((sum, p) => sum + p.stock_quantity, 0), low_stock_units: catalogData.products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= p.reorder_threshold).reduce((sum, p) => sum + p.stock_quantity, 0), low_stock: lowStock, out_of_stock: outOfStock },
-    purchases: { amount: purchasedItems, ordered: orderedUnits, received: receivedUnits },
+    purchases: { amount: purchasedItems, ordered: orderedUnits, received: receivedUnits, quantity_basis: 'countable_units' },
     topProducts,
   };
 }
@@ -445,11 +445,13 @@ async function overview(db, scope, catalogData, txData, staffRows, customerRows,
     healthyUnits: report.inventory.healthy_units,
     lowStockUnits: report.inventory.low_stock_units,
     inventoryValue: report.inventory.value,
+    inventoryValueBasis: 'cost_price',
     lowStock: report.inventory.low_stock,
     outOfStock: report.inventory.out_of_stock,
     purchaseAmount: report.purchases.amount,
     unitsOrdered: report.purchases.ordered,
     unitsReceived: report.purchases.received,
+    purchaseQuantityBasis: 'countable_units',
     topProducts: report.topProducts,
   };
 }

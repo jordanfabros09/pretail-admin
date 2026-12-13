@@ -1,5 +1,6 @@
 import { org1Api } from './org1Api'
 import { org2Api } from './org2Api'
+import { org3Api } from './org3Api'
 import { firstDayOfMonthOffset } from './monthlySales'
 import { localISO } from './dates'
 
@@ -16,7 +17,7 @@ export const overviewCalls = () => [
 
 /** Warm the cache for an organization before the person clicks into it. */
 export function prefetchOrganization(org) {
-  const api = org?.source === 'organization_1' ? org1Api : org?.source === 'organization_2' ? org2Api : null
+  const api = org?.source === 'organization_1' ? org1Api : org?.source === 'organization_2' ? org2Api : org?.source === 'organization_3' ? org3Api : null
   if (!api) return
   for (const [resource, params] of overviewCalls()) api.prefetch(resource, params)
 }
