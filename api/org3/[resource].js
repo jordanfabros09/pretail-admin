@@ -62,6 +62,147 @@ const inRange = (value, query) => {
   return true;
 };
 
+// ---- Cost / gross profit -------------------------------------------------------------------
+// The Furniture schema now carries product cost data. Column names are detected once (and cached)
+// so the adapter keeps working whichever of these names the Furniture project uses, and falls back
+// to "not recorded" when none exist.
+const COST_COLUMNS = {
+  productUnit: [
+    "cost_price",
+    "unit_cost",
+    "cost",
+    "production_cost",
+    "standard_cost",
+  ],
+  itemUnit: [
+    "unit_cost",
+    "cost_price",
+    "cost_at_sale",
+    "unit_cost_at_sale",
+    "cost",
+  ],
+  itemTotal: [
+    "line_cost",
+    "total_cost",
+    "cost_amount",
+    "cogs",
+    "subtotal_cost",
+  ],
+};
+
+// Dated unit costs from public.product_costs: several rows per product, each effective from a date.
+// A missing table or unreadable rows simply means "no history"; other cost sources are tried instead.
+async function loadCostHistory(db) {
+  try {
+    const list = await allRows(
+      db,
+      "product_costs",
+      ["effective_date", "id"],
+      "product_id,material_cost,labor_cost,overhead_cost,total_unit_cost,effective_date",
+    );
+    const byProduct = new Map();
+    for (const row of list) {
+      if (!row.product_id) continue;
+      const unit =
+        row.total_unit_cost != null
+          ? number(row.total_unit_cost)
+          : number(row.material_cost) +
+            number(row.labor_cost) +
+            number(row.overhead_cost);
+      const entry = { date: isoDate(row.effective_date), unit };
+      const current = byProduct.get(row.product_id) || [];
+      current.push(entry);
+      byProduct.set(row.product_id, current);
+    }
+    for (const entries of byProduct.values())
+      entries.sort((a, b) => a.date.localeCompare(b.date));
+    return byProduct.size ? byProduct : null;
+  } catch {
+    return null;
+  }
+}
+
+async function detectCostColumns(db) {
+  return cached("org3:supabase:cost-columns", 10 * 60 * 1000, async () => {
+    const find = async (table, list) => {
+      const hits = await Promise.all(
+        list.map(async (column) => {
+          const { error } = await db.from(table).select(column).limit(1);
+          return !error;
+        }),
+      );
+      return list.find((_, index) => hits[index]) || null;
+    };
+    const [productUnit, itemUnit, itemTotal, history] = await Promise.all([
+      find("products", COST_COLUMNS.productUnit),
+      find("order_items", COST_COLUMNS.itemUnit),
+      find("order_items", COST_COLUMNS.itemTotal),
+      loadCostHistory(db),
+    ]);
+    return { productUnit, itemUnit, itemTotal, history };
+  });
+}
+
+const withColumns = (base, ...extra) =>
+  [base, ...new Set(extra.filter(Boolean))].join(",");
+
+/** Cost of one sold order line. Prefers a cost recorded on the line itself, then the product's cost. */
+function lineCost(item, product, costs, saleDate) {
+  if (!costs) return null;
+  if (costs.itemTotal && item?.[costs.itemTotal] != null)
+    return { cost: number(item[costs.itemTotal]), snapshot: true };
+  if (costs.itemUnit && item?.[costs.itemUnit] != null)
+    return {
+      cost: number(item.quantity) * number(item[costs.itemUnit]),
+      snapshot: true,
+    };
+  const history = costs.history?.get(item?.product_id);
+  if (history?.length) {
+    const day = isoDate(saleDate);
+    // The cost in effect on the sale date; a sale before the first dated cost uses the earliest one (estimate).
+    let match = null;
+    for (const entry of history) if (!day || entry.date <= day) match = entry;
+    return {
+      cost: number(item.quantity) * (match || history[0]).unit,
+      snapshot: Boolean(match),
+    };
+  }
+  if (costs.productUnit && product?.[costs.productUnit] != null)
+    return {
+      cost: number(item.quantity) * number(product[costs.productUnit]),
+      snapshot: false,
+    };
+  return null;
+}
+
+/** entries: [{ subtotal, costInfo }] for completed sales lines. */
+function summarizeSalesCost(entries, totalRevenue) {
+  const costed = entries.filter((entry) => entry.costInfo);
+  if (!costed.length)
+    return {
+      available: false,
+      cost: null,
+      profit: null,
+      isEstimate: false,
+      coveragePercent: 0,
+    };
+  const cost = costed.reduce((sum, entry) => sum + entry.costInfo.cost, 0);
+  const costedRevenue = costed.reduce((sum, entry) => sum + entry.subtotal, 0);
+  const full = costed.length === entries.length;
+  const revenueBase = full ? totalRevenue : costedRevenue;
+  return {
+    available: true,
+    cost,
+    profit: revenueBase - cost,
+    // Estimate when some lines have no cost, or cost comes from the product's current cost
+    // rather than a cost saved on the sale itself.
+    isEstimate: !full || costed.some((entry) => !entry.costInfo.snapshot),
+    coveragePercent: entries.length
+      ? Math.round((costed.length / entries.length) * 100)
+      : 0,
+  };
+}
+
 let sharedClients;
 function clients() {
   if (sharedClients) return sharedClients;
@@ -197,6 +338,7 @@ async function resolveScope(main, furniture) {
 async function loadSnapshot(db, scope) {
   const key = `org3:supabase:snapshot:${scope.centralId}`;
   return cached(key, CACHE_TTL_MS, async () => {
+    const costColumns = await detectCostColumns(db);
     const tables = [
       [
         "organizations",
@@ -221,7 +363,10 @@ async function loadSnapshot(db, scope) {
       [
         "products",
         ["created_at", "id"],
-        "id,category_id,name,slug,description,price,stock_quantity,reorder_level,image_url,is_active,created_at,updated_at",
+        withColumns(
+          "id,category_id,name,slug,description,price,stock_quantity,reorder_level,image_url,is_active,created_at,updated_at",
+          costColumns.productUnit,
+        ),
       ],
       [
         "inventory_movements",
@@ -236,7 +381,11 @@ async function loadSnapshot(db, scope) {
       [
         "order_items",
         ["id"],
-        "id,order_id,product_id,product_name,quantity,unit_price,subtotal",
+        withColumns(
+          "id,order_id,product_id,product_name,quantity,unit_price,subtotal",
+          costColumns.itemUnit,
+          costColumns.itemTotal,
+        ),
       ],
       [
         "orders",
@@ -322,9 +471,12 @@ async function loadSnapshot(db, scope) {
       );
       values.push(...batch);
     }
-    return Object.fromEntries(
-      tables.map(([table], index) => [table, values[index]]),
-    );
+    return {
+      ...Object.fromEntries(
+        tables.map(([table], index) => [table, values[index]]),
+      ),
+      costColumns,
+    };
   });
 }
 
@@ -423,7 +575,12 @@ function buildModel(snapshot, scope) {
       image_url: product.image_url,
       price: number(product.price),
       selling_price: number(product.price),
-      cost_price: null,
+      cost_price:
+        snapshot.costColumns?.productUnit &&
+        product[snapshot.costColumns.productUnit] != null
+          ? number(product[snapshot.costColumns.productUnit])
+          : (snapshot.costColumns?.history?.get(product.id)?.at(-1)?.unit ??
+            null),
       category_id: product.category_id,
       category_name: categoryMap.get(product.category_id)?.name || null,
       organization_id: scope.centralId,
@@ -545,6 +702,12 @@ function buildModel(snapshot, scope) {
         quantity: number(item.quantity),
         subtotal: number(
           item.subtotal ?? number(item.quantity) * number(item.unit_price),
+        ),
+        costInfo: lineCost(
+          item,
+          product,
+          snapshot.costColumns,
+          order.transaction_date,
         ),
       });
     }
@@ -1068,16 +1231,18 @@ function buildModel(snapshot, scope) {
     0,
   );
   const activeStaff = staff.filter((person) => person.is_active).length;
+  const salesCost = summarizeSalesCost(salesItems, totalRevenue);
   const report = {
     products_count: products.length,
     sales: {
       amount: totalRevenue,
-      cost: null,
-      profit: null,
-      profit_available: false,
+      cost: salesCost.cost,
+      profit: salesCost.profit,
+      profit_available: salesCost.available,
       transactions: completedOrders.length,
       units: unitsSold,
-      profit_is_estimate: false,
+      profit_is_estimate: salesCost.isEstimate,
+      cost_coverage_percent: salesCost.coveragePercent,
     },
     inventory: {
       units: inventoryUnits,
@@ -1112,8 +1277,10 @@ function buildModel(snapshot, scope) {
     organizationName: scope.centralName,
     currency: scope.currency,
     salesAmount: totalRevenue,
-    grossProfit: null,
-    grossProfitAvailable: false,
+    grossProfit: salesCost.profit,
+    grossProfitAvailable: salesCost.available,
+    grossProfitIsEstimate: salesCost.isEstimate,
+    salesCost: salesCost.cost,
     transactionCount: completedOrders.length,
     salesLines: salesItems.length,
     productsCount: products.length,
@@ -1398,6 +1565,7 @@ async function dashboardSource(main, db, scope, query) {
     [query.today, query.to, query.previousTo].filter(Boolean).sort().at(-1) ||
     query.today;
 
+  const costColumns = await detectCostColumns(db);
   const [
     products,
     profiles,
@@ -1411,7 +1579,10 @@ async function dashboardSource(main, db, scope, query) {
       db,
       "products",
       ["id"],
-      "id,name,price,stock_quantity,reorder_level,is_active",
+      withColumns(
+        "id,name,price,stock_quantity,reorder_level,is_active",
+        costColumns.productUnit,
+      ),
     ),
     allRows(db, "profiles", ["id"], "id,full_name,role"),
     allRows(db, "org_members", ["id"], "id,user_id"),
@@ -1527,7 +1698,11 @@ async function dashboardSource(main, db, scope, query) {
     "order_items",
     "order_id",
     completedOrderIds,
-    "id,order_id,product_id,product_name,quantity,unit_price,subtotal",
+    withColumns(
+      "id,order_id,product_id,product_name,quantity,unit_price,subtotal",
+      costColumns.itemUnit,
+      costColumns.itemTotal,
+    ),
   );
   const completedOrderSet = new Set(completedOrderIds);
   const salesItems = orderItems.filter((item) =>
@@ -1640,13 +1815,32 @@ async function dashboardSource(main, db, scope, query) {
     query.previousFrom && query.previousTo
       ? dashboardKpis(normalizedOrders, query.previousFrom, query.previousTo)
       : null;
+  const orderDateById = new Map(
+    normalizedOrders.map((order) => [order.id, order.transaction_date]),
+  );
+  const dashboardCost = summarizeSalesCost(
+    salesItems.map((item) => ({
+      subtotal: number(
+        item.subtotal ?? number(item.quantity) * number(item.unit_price),
+      ),
+      costInfo: lineCost(
+        item,
+        productMap.get(item.product_id),
+        costColumns,
+        orderDateById.get(item.order_id),
+      ),
+    })),
+    totalRevenue,
+  );
   const overview = {
     organizationId: scope.centralId,
     organizationName: scope.centralName,
     currency: scope.currency,
     salesAmount: totalRevenue,
-    grossProfit: null,
-    grossProfitAvailable: false,
+    grossProfit: dashboardCost.profit,
+    grossProfitAvailable: dashboardCost.available,
+    grossProfitIsEstimate: dashboardCost.isEstimate,
+    salesCost: dashboardCost.cost,
     transactionCount: completed.length,
     salesLines: salesItems.length,
     productsCount: products.length,
