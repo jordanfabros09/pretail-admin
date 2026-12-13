@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import {
   Building2,
   Package,
-  Users,
   ContactRound,
   CreditCard,
   Boxes,
@@ -354,7 +353,6 @@ export default function Dashboard() {
       ["Period", isAllTime ? "All time" : formatRange(range)],
       ["Connected organizations", organizationOptions.length],
       ["Products", orgData.productsCount],
-      ["Staff", orgData.staffCount],
       ["Customers", orgData.customersCount],
       ["Transactions", periodData.total_count],
       ["Completed transactions", periodData.completed_count],
@@ -468,13 +466,6 @@ export default function Dashboard() {
           label="Products"
           loading={overview.loading}
           value={num(orgData?.productsCount)}
-        />
-        <StatCard
-          icon={Users}
-          tone="green"
-          label="Staff"
-          loading={overview.loading}
-          value={num(orgData?.staffCount)}
         />
         <StatCard
           icon={ContactRound}

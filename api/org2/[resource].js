@@ -454,20 +454,30 @@ async function categories(db, scope) {
 }
 
 async function staff(db, scope, query) {
-  let list = await allRows(() =>
-    db
-      .from("user_staff")
-      .select(
-        "user_id,org_id,full_name,email,account_status,roles(role_name,permission_level)",
-      )
-      .eq("org_id", scope.remoteId),
-  );
+  // phone is an optional column; if it has not been added to user_staff yet, fall back to the original columns.
+  const staffColumns =
+    "user_id,org_id,full_name,email,account_status,roles(role_name,permission_level)";
+  let list;
+  try {
+    list = await allRows(() =>
+      db
+        .from("user_staff")
+        .select(`${staffColumns},phone`)
+        .eq("org_id", scope.remoteId),
+    );
+  } catch (error) {
+    if (!/phone/i.test(error?.message || "")) throw error;
+    list = await allRows(() =>
+      db.from("user_staff").select(staffColumns).eq("org_id", scope.remoteId),
+    );
+  }
   list = list.map((s) => ({
     id: s.user_id,
     user_id: s.user_id,
     staff_code: "",
     full_name: s.full_name || "Unnamed staff member",
     email: s.email || "",
+    phone: s.phone || "",
     role: s.roles?.role_name || "Staff",
     status: s.account_status || "inactive",
     is_active: String(s.account_status).toLowerCase() === "active",
@@ -714,21 +724,23 @@ async function activity(db, scope) {
   const userMap = new Map(
     staffRows.map((s) => [s.user_id, s.full_name || s.email || "Staff"]),
   );
-  const adjustments = adjustmentRows.slice(0, 500).map((a) => ({
-    id: `stock-${a.adjustment_id}`,
-    action: a.adjustment_type || "Stock adjustment",
-    module: "Inventory",
-    entity_id: a.product_id,
-    actor_name: userMap.get(a.user_id) || "Staff",
-    created_at: a.adjustment_date,
-    details: {
-      quantity: a.quantity,
-      reason: a.reason,
-      reference: a.reference,
-      notes: a.notes,
-    },
-    organization_id: scope.centralId,
-  }));
+  const adjustments = adjustmentRows
+    .slice(0, 500)
+    .map((a) => ({
+      id: `stock-${a.adjustment_id}`,
+      action: a.adjustment_type || "Stock adjustment",
+      module: "Inventory",
+      entity_id: a.product_id,
+      actor_name: userMap.get(a.user_id) || "Staff",
+      created_at: a.adjustment_date,
+      details: {
+        quantity: a.quantity,
+        reason: a.reason,
+        reference: a.reference,
+        notes: a.notes,
+      },
+      organization_id: scope.centralId,
+    }));
   const audits = auditRows.map((a) => ({
     ...withoutRemoteOrg(a),
     id: a.log_id,
