@@ -32,9 +32,8 @@ import OrgDonut from "../components/charts/OrgDonut";
 import HourlyBars from "../components/charts/HourlyBars";
 import { useToast } from "../components/ui/Toast";
 import { useAuth } from "../context/AuthContext";
-import useQuery from "../hooks/useQuery";
 import { supabase } from "../lib/supabaseClient";
-import { companyOrgApi } from "../lib/companyOrgApi";
+import useDashboardBundle from "../lib/dashboardBundle";
 import {
   isValidRange,
   presetRange,
@@ -44,6 +43,7 @@ import {
   localISO,
 } from "../lib/dates";
 import { bucketHours, greeting, withShares } from "../lib/dashboardData";
+import { firstDayOfMonthOffset } from "../lib/monthlySales";
 import {
   isNegativeChange,
   money,
@@ -54,10 +54,6 @@ import {
 } from "../lib/format";
 import { ORG_COLORS } from "../lib/theme";
 import { toCsv, downloadCsv } from "../lib/csv";
-import {
-  buildMonthlySalesRows,
-  firstDayOfMonthOffset,
-} from "../lib/monthlySales";
 
 function rowsFrom(response) {
   return Array.isArray(response?.data) ? response.data : [];
@@ -127,15 +123,16 @@ const TRANSACTION_STATES = [
   },
 ];
 
-function TransactionStatusCard({ rows, loading, error, onRetry, rangeLabel }) {
+function TransactionStatusCard({
+  statusCounts = {},
+  loading,
+  error,
+  onRetry,
+  rangeLabel,
+}) {
   const counts = TRANSACTION_STATES.map((state) => ({
     ...state,
-    count: rows.filter(
-      (row) =>
-        String(row.status || "")
-          .trim()
-          .toLowerCase() === state.key,
-    ).length,
+    count: Number(statusCounts[state.key] || 0),
   }));
   const total = counts.reduce((sum, item) => sum + item.count, 0);
   return (
@@ -220,13 +217,35 @@ export default function Dashboard() {
       : selection;
   const isAllTime = range.preset === "all";
   const ok = isValidRange(range);
+  const compare = ok && !isAllTime;
   const monthlyFrom = firstDayOfMonthOffset(monthlyMonths - 1);
   const prior = previousRange(range);
-  const organizationOptionsQuery = useQuery(
-    () => companyOrgApi("organizations"),
-    [],
-    { peek: () => companyOrgApi.peek("organizations") },
-  );
+  const dashboardQuery = useDashboardBundle({
+    organizationId: org,
+    preset: range.preset,
+    from: ok ? range.from : null,
+    to: ok ? range.to : null,
+    previousFrom: compare ? prior.from : null,
+    previousTo: compare ? prior.to : null,
+    historyFrom: monthlyFrom,
+    today,
+    monthlyMonths,
+  });
+  const bundle = dashboardQuery.data;
+  const queryState = (key) => ({
+    data: bundle?.[key]?.data ?? null,
+    loading: dashboardQuery.loading,
+    error: bundle?.[key]?.error || dashboardQuery.error,
+    reload: dashboardQuery.reload,
+  });
+  const organizationOptionsQuery = queryState("organizationOptionsQuery");
+  const overview = queryState("overview");
+  const period = queryState("period");
+  const previousPeriod = queryState("previousPeriod");
+  const monthlyTransactions = queryState("monthlyTransactions");
+  const todayTransactions = queryState("todayTransactions");
+  const recentTransactions = queryState("recentTransactions");
+  const performance = queryState("performance");
   const organizationOptions = useMemo(
     () => organizationOptionsQuery.data?.data || [],
     [organizationOptionsQuery.data],
@@ -238,121 +257,6 @@ export default function Dashboard() {
       ? "All connected organizations"
       : organizationOptions.find((item) => item.id === org)?.name ||
         "Selected organization";
-
-  const overview = useQuery(
-    () => companyOrgApi("overview", { organizationId: org }),
-    [org],
-    { peek: () => companyOrgApi.peek("overview", { organizationId: org }) },
-  );
-  const period = useQuery(
-    () =>
-      ok
-        ? companyOrgApi("transaction-kpis", {
-            organizationId: org,
-            from: range.from,
-            to: range.to,
-          })
-        : null,
-    [org, range.from, range.to, ok],
-    {
-      peek: () =>
-        ok
-          ? companyOrgApi.peek("transaction-kpis", {
-              organizationId: org,
-              from: range.from,
-              to: range.to,
-            })
-          : undefined,
-    },
-  );
-  const compare = ok && !isAllTime;
-  const previousPeriod = useQuery(
-    () =>
-      compare
-        ? companyOrgApi("transaction-kpis", {
-            organizationId: org,
-            from: prior.from,
-            to: prior.to,
-          })
-        : null,
-    [org, prior.from, prior.to, compare],
-    {
-      peek: () =>
-        compare
-          ? companyOrgApi.peek("transaction-kpis", {
-              organizationId: org,
-              from: prior.from,
-              to: prior.to,
-            })
-          : undefined,
-    },
-  );
-  const monthlyTransactions = useQuery(
-    () =>
-      companyOrgApi("dashboard-transactions", {
-        organizationId: org,
-        from: monthlyFrom,
-        to: today,
-      }),
-    [org, monthlyFrom, today],
-    {
-      peek: () =>
-        companyOrgApi.peek("dashboard-transactions", {
-          organizationId: org,
-          from: monthlyFrom,
-          to: today,
-        }),
-    },
-  );
-  const todayTransactions = useQuery(
-    () =>
-      companyOrgApi("dashboard-transactions", {
-        organizationId: org,
-        from: today,
-        to: today,
-      }),
-    [org, today],
-    {
-      peek: () =>
-        companyOrgApi.peek("dashboard-transactions", {
-          organizationId: org,
-          from: today,
-          to: today,
-        }),
-    },
-  );
-  const recentTransactions = useQuery(
-    () =>
-      companyOrgApi("dashboard-transactions", {
-        organizationId: org,
-        limit: 5,
-      }),
-    [org],
-    {
-      peek: () =>
-        companyOrgApi.peek("dashboard-transactions", {
-          organizationId: org,
-          limit: 5,
-        }),
-    },
-  );
-  const performance = useQuery(
-    () =>
-      companyOrgApi("organization-performance", {
-        organizationId: org,
-        from: range.from,
-        to: range.to,
-      }),
-    [org, range.from, range.to],
-    {
-      peek: () =>
-        companyOrgApi.peek("organization-performance", {
-          organizationId: org,
-          from: range.from,
-          to: range.to,
-        }),
-    },
-  );
 
   const first = (profile?.full_name || "").split(" ")[0];
   const orgData = connectedScope ? overview.data : null;
@@ -372,9 +276,8 @@ export default function Dashboard() {
       : null;
 
   const monthlyRows = useMemo(
-    () =>
-      buildMonthlySalesRows(rowsFrom(monthlyTransactions.data), monthlyMonths),
-    [monthlyTransactions.data, monthlyMonths],
+    () => monthlyTransactions.data?.monthlyRows || [],
+    [monthlyTransactions.data],
   );
 
   const currentMonth = monthlyRows.at(-1);
@@ -425,16 +328,11 @@ export default function Dashboard() {
     [performance.data],
   );
   const sharesRows = withShares(salesByOrganization);
-  const hourlyRows = useMemo(() => {
-    const counts = new Array(24).fill(0);
-    for (const transaction of rowsFrom(todayTransactions.data)) {
-      const date = new Date(transaction.transaction_date);
-      if (!Number.isNaN(date.getTime())) counts[date.getHours()] += 1;
-    }
-    return counts.map((count, hour) => ({ hour, txn_count: count }));
-  }, [todayTransactions.data]);
+  const hourlyRows = useMemo(
+    () => todayTransactions.data?.hourlyRows || [],
+    [todayTransactions.data],
+  );
   const recentRows = rowsFrom(recentTransactions.data);
-  const historyRows = rowsFrom(monthlyTransactions.data);
   const topProducts = Array.isArray(orgData?.topProducts)
     ? orgData.topProducts
     : [];
@@ -506,16 +404,7 @@ export default function Dashboard() {
 
   const queryError =
     overview.error || period.error || organizationOptionsQuery.error;
-  const retryAll = () => {
-    overview.reload();
-    period.reload();
-    previousPeriod.reload();
-    monthlyTransactions.reload();
-    todayTransactions.reload();
-    recentTransactions.reload();
-    performance.reload();
-    organizationOptionsQuery.reload();
-  };
+  const retryAll = dashboardQuery.reload;
 
   return (
     <>
@@ -791,7 +680,7 @@ export default function Dashboard() {
           </Panel>
         </Card>
         <TransactionStatusCard
-          rows={historyRows}
+          statusCounts={monthlyTransactions.data?.statusCounts}
           loading={monthlyTransactions.loading}
           error={monthlyTransactions.error}
           onRetry={monthlyTransactions.reload}
@@ -806,7 +695,7 @@ export default function Dashboard() {
           >
             <CardHeader
               title="Transaction activity"
-              subtitle={`Today · ${num(rowsFrom(todayTransactions.data).length)} transactions`}
+              subtitle={`Today · ${num(todayTransactions.data?.count)} transactions`}
             />
             <HourlyBars data={bucketHours(hourlyRows, new Date().getHours())} />
           </Panel>
@@ -828,14 +717,12 @@ export default function Dashboard() {
               </p>
             ) : (
               <RankedBars
-                items={topProducts
-                  .slice(0, 5)
-                  .map((product) => ({
-                    key: `${product.organization_id || ""}-${product.product_key || product.product_name}`,
-                    label: product.product_name,
-                    sub: product.organization_name,
-                    value: product.revenue,
-                  }))}
+                items={topProducts.slice(0, 5).map((product) => ({
+                  key: `${product.organization_id || ""}-${product.product_key || product.product_name}`,
+                  label: product.product_name,
+                  sub: product.organization_name,
+                  value: product.revenue,
+                }))}
               />
             )}
           </Panel>

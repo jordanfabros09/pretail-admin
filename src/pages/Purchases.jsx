@@ -41,7 +41,8 @@ export default function Purchases() {
       { header: 'Supplier', value: (row) => row.supplier_name },
       { header: 'Purchase date', value: (row) => row.purchase_date },
       { header: 'Expected date', value: (row) => row.expected_date },
-      { header: 'Units', value: (row) => (row.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0) },
+      { header: 'Quantities ordered', value: (row) => row.quantity_display || (row.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0) },
+      { header: 'Quantities received', value: (row) => row.received_display || (row.items || []).reduce((sum, item) => sum + Number(item.received_quantity || 0), 0) },
       { header: 'Total cost', value: (row) => row.total_amount },
       { header: 'Status', value: (row) => row.status },
     ]))
@@ -51,13 +52,14 @@ export default function Purchases() {
     { key: 'organization_name', header: 'Organization' },
     { key: 'supplier_name', header: 'Supplier' },
     { key: 'purchase_date', header: 'Purchase date', render: (row) => formatShortDateTime(row.purchase_date) },
-    { key: 'units', header: 'Units', render: (row) => num((row.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)) },
+    { key: 'quantity_display', header: 'Qty ordered', render: (row) => row.quantity_display || num((row.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)) },
+    { key: 'received_display', header: 'Qty received', render: (row) => row.received_display || num((row.items || []).reduce((sum, item) => sum + Number(item.received_quantity || 0), 0)) },
     { key: 'total_amount', header: 'Total cost', render: (row) => money(row.total_amount) },
-    { key: 'status', header: 'Status', render: (row) => <Badge tone={row.status === 'received' ? 'success' : row.status === 'cancelled' ? 'danger' : 'warning'}>{row.status || '—'}</Badge> },
+    { key: 'status', header: 'Status', render: (row) => <Badge tone={row.status === 'received' ? 'success' : row.status === 'cancelled' ? 'danger' : 'warning'}>{row.display_status || row.status || '—'}</Badge> },
   ]
   const hasFilters = Boolean(search || organizationId !== 'all' || status !== 'all')
   return <>
-    <PageHeader crumb="Procurement / Purchasing" title="Purchase orders" description="Read-only purchase orders and supplier receiving records from connected operational systems." actions={<Button icon={Download} onClick={exportCsv} disabled={!list.data?.count}>Export purchase orders</Button>} />
+    <PageHeader crumb="Procurement / Purchasing" title="Purchase orders" description="Read-only purchase orders and receiving records. Purchase coverage follows each connected organization: Furniture purchase orders represent raw-material procurement; Organization 1 does not currently expose purchase orders." actions={<Button icon={Download} onClick={exportCsv} disabled={!list.data?.count}>Export purchase orders</Button>} />
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <StatCard icon={ClipboardList} label="Matching purchase orders" value={list.error ? '—' : num(list.data?.count)} loading={list.loading} />
       <StatCard icon={CheckCircle2} tone="green" label="Received on this page" value={list.error ? '—' : num(receivedOnPage)} loading={list.loading} badge="Current page" />
@@ -80,7 +82,7 @@ export default function Purchases() {
       { label: 'Organization', value: organizationId, onChange: (value) => { setOrganizationId(value); setPage(1) }, options: [['all', 'All connected organizations'], ...((organizations.data?.data || []).map((org) => [org.id, org.name]))] },
       { label: 'Status', value: status, onChange: (value) => { setStatus(value); setPage(1) }, options: [['all', 'All statuses'], ...STATUS.map((value) => [value, value.replaceAll('_', ' ')])] },
     ]} />
-    <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload} empty={<EmptyState icon={ClipboardList} title={hasFilters ? 'No purchase orders match your filters' : 'No purchase orders yet'} message="Clothing purchase orders will appear here when they are recorded in the Clothing Admin system." />} footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count || 0} onPage={setPage} />} />
+    <DataTable columns={columns} rows={list.data?.data} loading={list.loading} error={list.error} onRetry={list.reload} empty={<EmptyState icon={ClipboardList} title={hasFilters ? 'No purchase orders match your filters' : 'No purchase orders yet'} message="Purchase orders will appear here when recorded in a connected source that exposes purchasing data. Furniture purchase orders cover raw-material procurement." />} footer={<Pagination page={page} pageSize={PAGE} total={list.data?.count || 0} onPage={setPage} />} />
     {!!list.data?.warnings?.length && <p role="status" className="text-[11px] text-warning">{list.data.warnings.join(' · ')}</p>}
   </>
 }

@@ -57,7 +57,7 @@ export default function Inventory() {
 
   const columns = [
     { key: 'name', header: 'Product', render: (p) => (<div className="flex items-center gap-2.5"><div className="flex h-7 w-7 items-center justify-center rounded-md bg-surface text-ink-muted"><Package size={14} /></div>
-      <div className="leading-tight"><p className="text-[12px] text-ink">{p.name}</p><p className="text-[10px] text-ink-muted">SKU {p.sku}</p></div></div>) },
+      <div className="leading-tight"><p className="text-[12px] text-ink">{p.name}</p><p className="text-[10px] text-ink-muted">{p.sku ? `SKU ${p.sku}` : p.slug ? `Slug ${p.slug}` : `ID ${String(p.id || "").slice(0, 8)}`}</p></div></div>) },
     { key: 'organization_name', header: 'Organization' },
     { key: 'stock_quantity', header: 'Current stock', render: (p) => num(p.stock_quantity) },
     { key: 'reorder_threshold', header: 'Threshold', render: (p) => num(p.reorder_threshold) },

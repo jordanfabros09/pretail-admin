@@ -88,8 +88,8 @@ export default function ProductDetailModal({ product, onClose }) {
             )}
           </div>
           <p className="text-[11px] text-ink-muted">
-            Detailed stock movement history is available in the Organization 1
-            inventory system.
+            Detailed stock movement history is available in the source organization’s
+            inventory system where that source exposes movement records.
           </p>
         </div>
       )}

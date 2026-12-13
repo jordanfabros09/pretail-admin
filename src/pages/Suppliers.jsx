@@ -56,7 +56,7 @@ export default function Suppliers() {
     { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status === 'active' ? 'success' : 'neutral'}>{r.status}</Badge> },
   ]
   return <>
-    <PageHeader crumb="Procurement / Suppliers" title="Supplier directory" description="View supplier contacts and recorded purchase activity across connected organizations." actions={<Button icon={Download} onClick={exportCsv}>Export suppliers</Button>} />
+    <PageHeader crumb="Procurement / Suppliers" title="Supplier directory" description="View supplier contacts and recorded purchase activity. Coverage follows each source database; Furniture supplier records are read from its raw-material procurement workflow." actions={<Button icon={Download} onClick={exportCsv}>Export suppliers</Button>} />
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <StatCard icon={Users} label="Matching suppliers" value={list.error ? '—' : num(list.data?.count)} loading={list.loading} />
       <StatCard icon={PackageCheck} tone="green" label="Active on this page" value={list.error ? '—' : num(activeOnPage)} loading={list.loading} badge="Current page" />

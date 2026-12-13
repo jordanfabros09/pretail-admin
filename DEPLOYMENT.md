@@ -96,3 +96,7 @@ Work through this list on the live address. Tick each one:
 `vercel.json` adds HTTPS-only (HSTS), no framing, no MIME sniffing, and a Content-Security-Policy that only allows your own
 files, Google Fonts, and `*.supabase.co`. If you add a new outside service and the browser console shows a
 "Content Security Policy" error, add that address to the matching rule in `vercel.json` and redeploy.
+
+## Dashboard performance v3
+
+For the cache-backed dashboard and compact per-organization summary endpoints, follow [PERFORMANCE_V3_SETUP.md](./PERFORMANCE_V3_SETUP.md). The cache migration must be run only in the central Super Admin Supabase project.

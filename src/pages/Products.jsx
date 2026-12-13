@@ -118,7 +118,7 @@ export default function Products() {
       render: (p) => (
         <div className="leading-tight">
           <p className="text-[12px] font-bold text-ink">{p.name}</p>
-          <p className="text-[10px] text-ink-muted">SKU {p.sku}</p>
+          <p className="text-[10px] text-ink-muted">{p.sku ? `SKU ${p.sku}` : p.slug ? `Slug ${p.slug}` : `ID ${String(p.id || "").slice(0, 8)}`}</p>
         </div>
       ),
     },

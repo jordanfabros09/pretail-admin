@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { allRowsParallel, cachedAuthorize } from "../_lib/serverCache.js";
+import { allRowsParallel, cached, cachedAuthorize } from "../_lib/serverCache.js";
 
 const ORG1_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -913,6 +913,7 @@ async function overview(db) {
     healthyUnits,
     lowStockUnits,
     inventoryValue: number(summary.inventory_value),
+    inventoryValueBasis: 'cost_price',
     lowStock: number(summary.low_stock_count),
     outOfStock: outOfStockProducts,
     purchaseAmount: number(
@@ -926,6 +927,130 @@ async function overview(db) {
       units: number(p.units_sold),
       revenue: number(p.revenue),
     })),
+  };
+}
+
+
+function dashboardDateKey(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value || '').slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function dashboardMonthKey(value) {
+  return dashboardDateKey(value).slice(0, 7);
+}
+
+function summarizeDashboardTransactions(transactions, from, to) {
+  const inPeriod = transactions.filter((row) => {
+    const key = dashboardDateKey(row.transaction_date);
+    return (!from || key >= from) && (!to || key <= to);
+  });
+  const total = (rowsList) => rowsList.reduce((sum, row) => sum + number(row.total_amount), 0);
+  const completed = inPeriod.filter((row) => String(row.status || '').toLowerCase() === 'completed');
+  const pending = inPeriod.filter((row) => String(row.status || '').toLowerCase() === 'pending');
+  const refunded = inPeriod.filter((row) => ['refunded', 'cancelled'].includes(String(row.status || '').toLowerCase()));
+  return {
+    total_count: inPeriod.length,
+    total_amount: total(inPeriod),
+    completed_count: completed.length,
+    completed_amount: total(completed),
+    pending_count: pending.length,
+    pending_amount: total(pending),
+    refunded_count: refunded.length,
+    refunded_amount: total(refunded),
+  };
+}
+
+async function dashboardSource(db, query) {
+  const overviewData = await overview(db);
+  const dateBounds = [query.historyFrom, query.from, query.previousFrom].filter(Boolean).sort();
+  const startDate = dateBounds[0] || query.historyFrom;
+  const endDate = [query.today, query.to, query.previousTo].filter(Boolean).sort().at(-1) || query.today;
+  const build = () => {
+    let q = db.from('sales_transactions')
+      .select('id,transaction_no,transaction_date,total_amount,status')
+      .eq('organization_id', ORG1_ID)
+      .order('transaction_date', { ascending: false });
+    if (startDate) q = q.gte('transaction_date', `${startDate}T00:00:00+08:00`);
+    if (endDate) {
+      const endExclusive = nextDayStartIso(endDate);
+      if (endExclusive) q = q.lt('transaction_date', endExclusive);
+    }
+    return q;
+  };
+  const transactions = await allRows(build);
+  const monthlyWindow = transactions.filter((row) => {
+    const key = dashboardDateKey(row.transaction_date);
+    return (!query.historyFrom || key >= query.historyFrom) && (!query.today || key <= query.today);
+  });
+  const monthlyTotals = new Map();
+  const statusCounts = { completed: 0, pending: 0, cancelled: 0, refunded: 0 };
+  const hourlyCounts = new Array(24).fill(0);
+  for (const row of monthlyWindow) {
+    const status = String(row.status || '').trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(statusCounts, status)) statusCounts[status] += 1;
+    if (status === 'completed') {
+      const month = dashboardMonthKey(row.transaction_date);
+      if (month) monthlyTotals.set(month, (monthlyTotals.get(month) || 0) + number(row.total_amount));
+    }
+    if (dashboardDateKey(row.transaction_date) === query.today) {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(row.transaction_date));
+      const hour = Number(parts.find((item) => item.type === 'hour')?.value);
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) hourlyCounts[hour] += 1;
+    }
+  }
+  const monthlyRows = Array.from({ length: Math.max(1, Math.min(120, Number(query.monthlyMonths || 60))) }, (_, index) => {
+    const date = new Date(`${query.today}T12:00:00+08:00`);
+    date.setMonth(date.getMonth() - (Math.max(1, Math.min(120, Number(query.monthlyMonths || 60))) - 1 - index));
+    const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    return { month: `${month}-01`, net_sales: monthlyTotals.get(month) || 0 };
+  });
+  const period = summarizeDashboardTransactions(transactions, query.from, query.to);
+  const previousPeriod = query.previousFrom && query.previousTo
+    ? summarizeDashboardTransactions(transactions, query.previousFrom, query.previousTo)
+    : null;
+  const recentTransactions = transactions.slice(0, 5).map((row) => ({
+    id: row.id,
+    transaction_no: row.transaction_no,
+    txn_code: row.transaction_no,
+    transaction_date: row.transaction_date,
+    occurred_at: row.transaction_date,
+    total: number(row.total_amount),
+    total_amount: number(row.total_amount),
+    status: String(row.status || '').toLowerCase(),
+    organization_id: ORG1_ID,
+    organization_name: overviewData.organizationName,
+  }));
+  return {
+    organization: {
+      id: ORG1_ID,
+      name: overviewData.organizationName,
+      org_name: overviewData.organizationName,
+      currency_code: overviewData.currency,
+      connected: true,
+      source: 'organization_1',
+    },
+    overview: overviewData,
+    period,
+    previousPeriod,
+    monthlyRows,
+    statusCounts,
+    todayHourly: hourlyCounts.map((txn_count, hour) => ({ hour, txn_count })),
+    todayCount: hourlyCounts.reduce((sum, count) => sum + count, 0),
+    recentTransactions,
+    performance: {
+      organization_id: ORG1_ID,
+      organization_name: overviewData.organizationName,
+      product_count: Number(overviewData.productsCount || 0),
+      inventory_units: Number(overviewData.inventoryUnits || 0),
+      net_sales: Number(period.completed_amount || 0),
+      txn_count: Number(period.completed_count || 0),
+    },
   };
 }
 
@@ -957,6 +1082,9 @@ export default async function handler(req, res) {
         break;
       case "transactions":
         result = await transactions(org1, q);
+        break;
+      case "dashboard":
+        result = await cached(`org1:dashboard:${JSON.stringify(q)}`, 60_000, () => dashboardSource(org1, q));
         break;
       case "dashboard-transactions":
         result = await dashboardTransactions(org1, q);
