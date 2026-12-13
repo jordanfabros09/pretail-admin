@@ -81,3 +81,7 @@ The Clothing Admin remains the system of record for products, inventory, custome
 ## Organization 3 — Furniture
 
 Furniture uses a separate Supabase project. The portal reads its retail, raw-material purchasing, inventory, manufacturing, quality, and logistics data through the protected, read-only Vercel API in `api/org3/[resource].js`. The organization detail view includes dedicated Materials, Purchases, Manufacturing, Production Materials, Inventory Movements, Deliveries, Delivery Events, Drivers, Vehicles, and Quality tabs. Configure the server-only `ORG3_SUPABASE_URL` and `ORG3_SUPABASE_SERVICE_ROLE_KEY` variables and redeploy. See [ORG3_FURNITURE_CONNECTION_SETUP.md](./ORG3_FURNITURE_CONNECTION_SETUP.md). The Furniture operational application remains the system of record; Super Admin does not write to its database.
+
+## Dashboard performance v3
+
+See [PERFORMANCE_V3_SETUP.md](./PERFORMANCE_V3_SETUP.md) for the central Super Admin cache migration and local verification steps. The v3 dashboard keeps the existing UI and five-year historical chart options while using compact organization summaries and a persistent cache in the central Super Admin database. Do not run the cache migration in tenant databases.

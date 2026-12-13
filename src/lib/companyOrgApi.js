@@ -193,8 +193,114 @@ async function companyOrganizations() {
   return { count: data.length, data, warnings }
 }
 
+
+const DASHBOARD_KPI_FIELDS = [
+  'total_count', 'total_amount', 'completed_count', 'completed_amount',
+  'pending_count', 'pending_amount', 'refunded_count', 'refunded_amount',
+]
+
+function addKpis(items) {
+  return Object.fromEntries(DASHBOARD_KPI_FIELDS.map((key) => [key, sum(items.map((item) => item || {}), key)]))
+}
+
+function dashboardMonthRows(items, months) {
+  const totals = new Map()
+  for (const item of items) {
+    for (const row of item.monthlyRows || []) {
+      const key = String(row.month || '').slice(0, 7)
+      if (!/^\d{4}-\d{2}$/.test(key)) continue
+      totals.set(key, (totals.get(key) || 0) + Number(row.net_sales || 0))
+    }
+  }
+  const first = items.flatMap((item) => item.monthlyRows || []).map((row) => String(row.month || '').slice(0, 7)).filter((key) => /^\d{4}-\d{2}$/.test(key)).sort()[0]
+  const last = items.flatMap((item) => item.monthlyRows || []).map((row) => String(row.month || '').slice(0, 7)).filter((key) => /^\d{4}-\d{2}$/.test(key)).sort().at(-1)
+  if (!first || !last) return []
+  const [startYear, startMonth] = first.split('-').map(Number)
+  const [endYear, endMonth] = last.split('-').map(Number)
+  const start = new Date(startYear, startMonth - 1, 1)
+  const end = new Date(endYear, endMonth - 1, 1)
+  const count = Math.min(120, Math.max(1, Number(months || 60)))
+  const rows = []
+  const date = new Date(start)
+  while (date <= end && rows.length < count) {
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    rows.push({ month: `${key}-01`, net_sales: totals.get(key) || 0 })
+    date.setMonth(date.getMonth() + 1)
+  }
+  return rows
+}
+
+async function loadCompanyDashboard(params = {}) {
+  const settled = await Promise.allSettled(SOURCES.map((source) => source.api('dashboard', {
+    from: params.from,
+    to: params.to,
+    previousFrom: params.previousFrom,
+    previousTo: params.previousTo,
+    historyFrom: params.historyFrom,
+    today: params.today,
+    monthlyMonths: params.monthlyMonths || 60,
+  })))
+  const successes = []
+  const warnings = []
+  settled.forEach((result, index) => {
+    if (result.status === 'fulfilled' && result.value?.organization) successes.push({ source: SOURCES[index], value: result.value })
+    else warnings.push(`${SOURCES[index].key}: ${result.status === 'rejected' ? (result.reason?.message || 'Connection failed') : 'No dashboard summary returned'}`)
+  })
+  if (params.organizationId === 'all' && warnings.length) {
+    throw new Error(`The dashboard could not load every connected organization: ${warnings.join(' · ')}`)
+  }
+
+  const organizationOptions = successes.map(({ value }) => ({ ...value.organization, source: value.organization.source }))
+  const allItems = successes.map(({ value }) => value)
+  const selectedItems = params.organizationId && params.organizationId !== 'all'
+    ? allItems.filter((item) => item.organization?.id === params.organizationId)
+    : allItems
+  const overviewItems = selectedItems.map((item) => item.overview).filter(Boolean)
+  const overview = aggregateOverview(overviewItems)
+  if (overview && overviewItems.length === 1) overview.organizationId = overviewItems[0].organizationId
+  const monthlyRows = dashboardMonthRows(selectedItems, params.monthlyMonths || 60)
+  const statusKeys = ['completed', 'pending', 'cancelled', 'refunded']
+  const statusCounts = Object.fromEntries(statusKeys.map((key) => [key, selectedItems.reduce((total, item) => total + Number(item.statusCounts?.[key] || 0), 0)]))
+  const hourly = new Array(24).fill(0)
+  for (const item of selectedItems) {
+    for (const row of item.todayHourly || []) {
+      const hour = Number(row.hour)
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) hourly[hour] += Number(row.txn_count || 0)
+    }
+  }
+  const recent = selectedItems.flatMap((item) => item.recentTransactions || []).sort((a, b) => String(b.transaction_date || b.occurred_at || '').localeCompare(String(a.transaction_date || a.occurred_at || ''))).slice(0, 5)
+  const performance = selectedItems.map((item) => item.performance).filter(Boolean)
+
+  if (!selectedItems.length) {
+    throw new Error(warnings.join(' · ') || 'The selected organization has no connected dashboard source.')
+  }
+  return {
+    organizationOptions: { count: organizationOptions.length, data: organizationOptions, warnings },
+    overview: overview ? { ...overview, warnings } : null,
+    period: selectedItems.length ? { ...addKpis(selectedItems.map((item) => item.period)), warnings } : null,
+    previousPeriod: selectedItems.some((item) => item.previousPeriod)
+      ? { ...addKpis(selectedItems.map((item) => item.previousPeriod)), warnings }
+      : null,
+    monthlyTransactions: {
+      monthlyRows,
+      statusCounts,
+      count: statusKeys.reduce((total, key) => total + statusCounts[key], 0),
+      warnings,
+    },
+    todayTransactions: {
+      hourlyRows: hourly.map((txn_count, hour) => ({ hour, txn_count })),
+      count: hourly.reduce((total, value) => total + value, 0),
+      warnings,
+    },
+    recentTransactions: { count: recent.length, data: recent, warnings },
+    performance,
+    warnings,
+  }
+}
+
 async function loadCompanyOrg(resource, params = {}) {
   if (resource === 'organizations') return companyOrganizations()
+  if (resource === 'dashboard') return loadCompanyDashboard(params)
   let sources = await chooseSources(params.organizationId)
   // Electronics does not currently expose audit/activity events. Keep the supported
   // Clothing and Furniture feeds available without treating that known gap as a failure.
@@ -288,6 +394,32 @@ async function loadCompanyOrg(resource, params = {}) {
     return { count: rows.length, data: sortRows(resource, rows).slice(0, Math.max(1, Number(params.limit))), warnings }
   }
 
+  // Dated chart/history reads (monthly sales, today's activity) need the whole date-filtered set.
+  // Every source returns that set in ONE unpaged call, so ask once per source. The old path asked
+  // for 100 rows at a time (plus an extra summary call), and the Org 1 server re-reads the whole
+  // date range for every page, which made the first dashboard load extremely slow.
+  if (resource === 'dashboard-transactions' && params.page == null && params.limit == null) {
+    const filters = { from: params.from, to: params.to }
+    const settled = await Promise.allSettled(sources.map((source) => source.api(resource, filters)))
+    const rows = []
+    const warnings = []
+    settled.forEach((result, index) => {
+      const source = sources[index]
+      if (result.status === 'fulfilled') {
+        const list = Array.isArray(result.value?.data) ? result.value.data : Array.isArray(result.value) ? result.value : []
+        for (const row of list) {
+          rows.push({
+            ...row,
+            source: source.key,
+            organization_id: row.organization_id || row.org_id || (source.key === 'organization_1' ? ORG1_ID : row.organization_id),
+          })
+        }
+      } else warnings.push(`${source.key}: ${result.reason?.message || 'Connection failed'}`)
+    })
+    if (!rows.length && warnings.length) throw new Error(warnings.join(' · '))
+    return { count: rows.length, data: sortRows(resource, rows), warnings }
+  }
+
   const page = Math.max(1, Number(params.page || 1))
   const limit = Math.min(5000, Math.max(1, Number(params.limit || 10)))
   const [{ rows, warnings }, summaries] = await Promise.all([
@@ -309,8 +441,8 @@ const companyKey = (resource, params = {}) => makeKey('company', resource, param
 /** Company-wide API with caching. Underlying org calls are cached too, so overlapping screens share work. */
 export function companyOrgApi(resource, params = {}) {
   return cachedGet(companyKey(resource, params), () => loadCompanyOrg(resource, params), {
-    ttl: resource === 'organizations' ? 5 * 60 * 1000 : undefined,
-    persist: resource === 'organizations' || resource === 'overview',
+    ttl: resource === 'organizations' ? 5 * 60 * 1000 : resource === 'dashboard' ? 60 * 1000 : undefined,
+    persist: resource === 'organizations' || resource === 'overview' || resource === 'dashboard',
     cacheIf: (data) => !data?.warnings?.length,
   })
 }

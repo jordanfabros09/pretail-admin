@@ -7,7 +7,7 @@ import { allRowsParallel, cached, cachedAuthorize } from '../_lib/serverCache.js
 // This route is read-only and deliberately keeps the remote project keys and department IDs
 // on the server. The central Super Admin organization UUID is the only ID sent to the browser.
 const CENTRAL_SHORT_CODE = 'FU';
-const CACHE_TTL_MS = 20_000;
+const CACHE_TTL_MS = 60_000;
 const AUTH_TTL_MS = 60_000;
 const PAGE_SIZE = 1000;
 const CLIENT_OPTIONS = { auth: { persistSession: false, autoRefreshToken: false } };
@@ -152,10 +152,16 @@ async function loadSnapshot(db, scope) {
       // Old/new JSON audit payloads are intentionally not loaded; the Super Admin only needs the event index.
       ['audit_events', ['changed_at', 'id'], 'id,table_name,operation,record_id,actor_id,changed_at'],
     ];
+    // Load independent tables in bounded batches. Eight parallel table reads reduce
+    // sequential round-trip wait time without launching every table at once.
     const values = [];
-    // Bound concurrent table scans to avoid an unnecessary burst against the remote project.
-    for (let start = 0; start < tables.length; start += 4) {
-      const batch = await Promise.all(tables.slice(start, start + 4).map(([table, order, columns]) => allRows(db, table, order, columns)));
+    const TABLE_BATCH_SIZE = 8;
+    for (let start = 0; start < tables.length; start += TABLE_BATCH_SIZE) {
+      const batch = await Promise.all(
+        tables.slice(start, start + TABLE_BATCH_SIZE).map(([table, order, columns]) =>
+          allRows(db, table, order, columns),
+        ),
+      );
       values.push(...batch);
     }
     return Object.fromEntries(tables.map(([table], index) => [table, values[index]]));
@@ -865,6 +871,224 @@ function dateFilteredTransactions(model, query) {
   return model.normalizedOrders.filter((row) => inRange(row.transaction_date, query));
 }
 
+
+function nextDayStartIso(value) {
+  const date = new Date(`${value}T00:00:00+08:00`);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString();
+}
+
+function dashboardKpis(transactions, from, to) {
+  const selected = transactions.filter((row) => inRange(row.transaction_date, { from, to }));
+  const sum = (list) => list.reduce((total, row) => total + number(row.total_amount), 0);
+  const completed = selected.filter((row) => row.status === 'completed');
+  const pending = selected.filter((row) => row.status === 'pending');
+  const exceptions = selected.filter((row) => row.status === 'cancelled' || row.payment_status === 'refunded');
+  return {
+    total_count: selected.length,
+    total_amount: sum(selected),
+    completed_count: completed.length,
+    completed_amount: sum(completed),
+    pending_count: pending.length,
+    pending_amount: sum(pending),
+    refunded_count: exceptions.length,
+    refunded_amount: sum(exceptions),
+  };
+}
+
+async function fetchChunkedByIds(db, table, idColumn, ids, columns) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  const chunks = [];
+  for (let start = 0; start < unique.length; start += 200) chunks.push(unique.slice(start, start + 200));
+  const output = [];
+  for (let start = 0; start < chunks.length; start += 10) {
+    const result = await Promise.all(chunks.slice(start, start + 10).map((chunk) => allRowsParallel(
+      (from, to) => rows(db.from(table).select(columns).in(idColumn, chunk).range(from, to)), PAGE_SIZE,
+    )));
+    for (const list of result) output.push(...list);
+  }
+  return output;
+}
+
+async function dashboardSource(main, db, scope, query) {
+  const dateBounds = [query.historyFrom, query.from, query.previousFrom].filter(Boolean).sort();
+  const startDate = dateBounds[0] || query.historyFrom;
+  const endDate = [query.today, query.to, query.previousTo].filter(Boolean).sort().at(-1) || query.today;
+
+  const [products, profiles, memberships, orders, paymentRows, purchaseOrders, purchaseItems] = await Promise.all([
+    allRows(db, 'products', ['id'], 'id,name,price,stock_quantity,reorder_level,is_active'),
+    allRows(db, 'profiles', ['id'], 'id,full_name,role'),
+    allRows(db, 'org_members', ['id'], 'id,user_id'),
+    allRowsParallel((from, to) => {
+      let q = db.from('orders').select('id,order_number,customer_id,order_date,total_amount,payment_method,payment_status,status,created_at')
+        .order('order_date', { ascending: false, nullsFirst: false });
+      if (startDate) q = q.gte('order_date', `${startDate}T00:00:00+08:00`);
+      if (endDate) {
+        const upper = nextDayStartIso(endDate);
+        if (upper) q = q.lt('order_date', upper);
+      }
+      return rows(q.range(from, to));
+    }, PAGE_SIZE),
+    allRowsParallel((from, to) => {
+      let q = db.from('transactions').select('id,order_id,amount,payment_method,payment_status,transaction_date,reference_number')
+        .order('transaction_date', { ascending: false, nullsFirst: false });
+      if (startDate) q = q.gte('transaction_date', `${startDate}T00:00:00+08:00`);
+      if (endDate) {
+        const upper = nextDayStartIso(endDate);
+        if (upper) q = q.lt('transaction_date', upper);
+      }
+      return rows(q.range(from, to));
+    }, PAGE_SIZE),
+    allRows(db, 'purchase_orders', ['id'], 'id,status'),
+    allRows(db, 'purchase_order_items', ['id'], 'id,purchase_order_id,quantity,unit_cost'),
+  ]);
+
+  const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
+  const customerProfiles = profiles.filter((profile) => lower(profile.role) === 'customer');
+  const staffUserIds = new Set(memberships.map((member) => member.user_id).filter((id) => {
+    const profile = profileMap.get(id);
+    return profile && lower(profile.role) !== 'customer';
+  }));
+  const productMap = new Map(products.map((product) => [product.id, product]));
+  const latestPaymentByOrder = new Map();
+  for (const payment of paymentRows) {
+    const prior = latestPaymentByOrder.get(payment.order_id);
+    if (!prior || String(payment.transaction_date || '') > String(prior.transaction_date || '')) latestPaymentByOrder.set(payment.order_id, payment);
+  }
+  const normalizedOrders = orders.map((order) => {
+    const payment = latestPaymentByOrder.get(order.id);
+    const rawStatus = lower(order.status || 'pending');
+    const paymentStatus = lower(payment?.payment_status || order.payment_status || 'pending');
+    const status = paymentStatus === 'refunded' || rawStatus === 'refunded'
+      ? 'refunded'
+      : rawStatus === 'delivered'
+        ? 'completed'
+        : ['pending', 'confirmed', 'processing', 'shipped'].includes(rawStatus)
+          ? 'pending'
+          : rawStatus;
+    return {
+      id: order.id,
+      order_id: order.id,
+      txn_code: order.order_number,
+      transaction_no: order.order_number,
+      transaction_date: order.order_date || order.created_at,
+      total: number(order.total_amount),
+      total_amount: number(order.total_amount),
+      payment_method: order.payment_method || payment?.payment_method || '—',
+      payment_status: paymentStatus,
+      status,
+      raw_status: rawStatus,
+      customer_id: order.customer_id,
+      customer_name: profileMap.get(order.customer_id)?.full_name || 'Customer record unavailable',
+      organization_id: scope.centralId,
+      organization_name: scope.centralName,
+    };
+  }).sort((a, b) => String(b.transaction_date || '').localeCompare(String(a.transaction_date || '')));
+
+  const completedOrderIds = normalizedOrders.filter((order) => order.status === 'completed').map((order) => order.id);
+  const orderItems = await fetchChunkedByIds(db, 'order_items', 'order_id', completedOrderIds, 'id,order_id,product_id,product_name,quantity,unit_price,subtotal');
+  const completedOrderSet = new Set(completedOrderIds);
+  const salesItems = orderItems.filter((item) => completedOrderSet.has(item.order_id));
+  const productTotals = new Map();
+  for (const item of salesItems) {
+    const product = productMap.get(item.product_id);
+    const key = item.product_id || item.product_name || 'unknown';
+    const current = productTotals.get(key) || { product_key: key, product_name: item.product_name || product?.name || 'Unknown product', units: 0, revenue: 0 };
+    current.units += number(item.quantity);
+    current.revenue += number(item.subtotal ?? number(item.quantity) * number(item.unit_price));
+    productTotals.set(key, current);
+  }
+  const topProducts = [...productTotals.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
+
+  const inventoryUnits = products.reduce((sum, product) => sum + number(product.stock_quantity), 0);
+  const inventoryValue = products.reduce((sum, product) => sum + number(product.stock_quantity) * number(product.price), 0);
+  const healthyUnits = products.filter((product) => number(product.stock_quantity) > number(product.reorder_level)).reduce((sum, product) => sum + number(product.stock_quantity), 0);
+  const lowStockProducts = products.filter((product) => number(product.stock_quantity) > 0 && number(product.stock_quantity) <= number(product.reorder_level));
+  const outOfStockProducts = products.filter((product) => number(product.stock_quantity) <= 0);
+  const completed = normalizedOrders.filter((order) => order.status === 'completed');
+  const totalRevenue = completed.reduce((sum, order) => sum + order.total_amount, 0);
+  const purchaseAmount = purchaseOrders.filter((order) => !lower(order.status).includes('cancel')).reduce((sum, order) => {
+    return sum + purchaseItems.filter((item) => item.purchase_order_id === order.id).reduce((subtotal, item) => subtotal + number(item.quantity) * number(item.unit_cost), 0);
+  }, 0);
+
+  const monthlyWindow = normalizedOrders.filter((row) => inRange(row.transaction_date, { from: query.historyFrom, to: query.today }));
+  const monthlyTotals = new Map();
+  const statusCounts = { completed: 0, pending: 0, cancelled: 0, refunded: 0 };
+  const hourlyCounts = new Array(24).fill(0);
+  for (const row of monthlyWindow) {
+    if (Object.prototype.hasOwnProperty.call(statusCounts, row.status)) statusCounts[row.status] += 1;
+    if (row.status === 'completed') {
+      const month = isoDate(row.transaction_date).slice(0, 7);
+      monthlyTotals.set(month, (monthlyTotals.get(month) || 0) + row.total_amount);
+    }
+    if (isoDate(row.transaction_date) === query.today) {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(row.transaction_date));
+      const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) hourlyCounts[hour] += 1;
+    }
+  }
+  const monthCount = Math.max(1, Math.min(120, number(query.monthlyMonths || 60)));
+  const monthlyRows = Array.from({ length: monthCount }, (_, index) => {
+    const date = new Date(`${query.today}T12:00:00+08:00`);
+    date.setMonth(date.getMonth() - (monthCount - 1 - index));
+    const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    return { month: `${month}-01`, net_sales: monthlyTotals.get(month) || 0 };
+  });
+  const period = dashboardKpis(normalizedOrders, query.from, query.to);
+  const previousPeriod = query.previousFrom && query.previousTo
+    ? dashboardKpis(normalizedOrders, query.previousFrom, query.previousTo)
+    : null;
+  const overview = {
+    organizationId: scope.centralId,
+    organizationName: scope.centralName,
+    currency: scope.currency,
+    salesAmount: totalRevenue,
+    grossProfit: null,
+    grossProfitAvailable: false,
+    transactionCount: completed.length,
+    salesLines: salesItems.length,
+    productsCount: products.length,
+    customersCount: customerProfiles.length,
+    staffCount: staffUserIds.size,
+    inventoryUnits,
+    healthyUnits,
+    lowStockUnits: lowStockProducts.reduce((sum, product) => sum + number(product.stock_quantity), 0),
+    inventoryValue,
+    inventoryValueBasis: 'selling_price',
+    lowStock: lowStockProducts.length,
+    outOfStock: outOfStockProducts.length,
+    purchaseAmount,
+    unitsOrdered: null,
+    unitsReceived: null,
+    purchaseQuantityBasis: 'mixed_units',
+    topProducts,
+  };
+  const recentTransactions = normalizedOrders.slice(0, 5).map((order) => {
+    const firstItem = orderItems.find((item) => item.order_id === order.id);
+    return { ...order, first_product: firstItem?.product_name || productMap.get(firstItem?.product_id)?.name || '—' };
+  });
+  return {
+    organization: { id: scope.centralId, name: scope.centralName, org_name: 'Furniture Manufacturing, Retail & Logistics', currency_code: scope.currency, connected: true, source: 'furniture' },
+    overview,
+    period,
+    previousPeriod,
+    monthlyRows,
+    statusCounts,
+    todayHourly: hourlyCounts.map((txn_count, hour) => ({ hour, txn_count })),
+    todayCount: hourlyCounts.reduce((sum, count) => sum + count, 0),
+    recentTransactions,
+    performance: {
+      organization_id: scope.centralId,
+      organization_name: scope.centralName,
+      product_count: products.length,
+      inventory_units: inventoryUnits,
+      net_sales: period.completed_amount,
+      txn_count: period.completed_count,
+    },
+  };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   res.setHeader('Vary', 'Authorization');
@@ -880,7 +1104,7 @@ export default async function handler(req, res) {
     const resource = text(req.query.resource);
     const query = req.query || {};
     const known = new Set([
-      'health', 'organizations', 'organization', 'overview', 'summary', 'reports', 'products', 'categories',
+      'health', 'organizations', 'organization', 'dashboard', 'overview', 'summary', 'reports', 'products', 'categories',
       'staff', 'customers', 'customer-kpis', 'suppliers', 'transactions', 'dashboard-transactions',
       'transaction-kpis', 'inventory', 'activity', 'audit-logs', 'purchases', 'purchase-orders',
       'manufacturing', 'production-materials', 'raw-materials', 'deliveries', 'delivery-events', 'drivers', 'vehicles', 'inventory-movements', 'quality',
@@ -897,6 +1121,7 @@ export default async function handler(req, res) {
       });
     }
     if (resource === 'organizations' || resource === 'organization') return send(res, 200, resourceOrganizations(scope));
+    if (resource === 'dashboard') return send(res, 200, await cached(`org3:${scope.centralId}:dashboard:${JSON.stringify(query)}`, CACHE_TTL_MS, () => dashboardSource(main, furniture, scope, query)));
 
     // Load and cache the operational snapshot only for data resources. Health and directory
     // requests stay lightweight and do not fetch the whole company dataset.
