@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Download,
   RefreshCw,
@@ -11,6 +11,8 @@ import {
   Building2,
   CalendarRange,
 } from "lucide-react";
+import Tabs from "../components/ui/Tabs";
+import ReportsOlap from "../components/ReportsOlap";
 import PageHeader from "../components/ui/PageHeader";
 import Card, { CardHeader } from "../components/ui/Card";
 import Button from "../components/ui/Button";
@@ -66,6 +68,7 @@ function Panel({ query, children }) {
 
 export default function Reports() {
   const [months, setMonths] = useState(60);
+  const [tab, setTab] = useState("Company Reports");
   const to = localISO();
   const from = firstDayOfMonthOffset(months - 1);
   const report = useQuery(() => companyOrgApi("reports"), [], {
@@ -83,6 +86,12 @@ export default function Reports() {
       peek: () => companyOrgApi.peek("organization-performance", { from, to }),
     },
   );
+  const reloadHistory = history.reload;
+  useEffect(() => {
+    if (tab !== "OLAP Analytics") return;
+    const timer = setInterval(reloadHistory, 60000);
+    return () => clearInterval(timer);
+  }, [tab, reloadHistory]);
   const data = report.data;
   const historyRows = Array.isArray(history.data?.data)
     ? history.data.data
@@ -186,21 +195,22 @@ export default function Reports() {
         description="Operational totals from connected organization databases. Metrics not stored by a source organization are identified as unavailable rather than reported as zero."
         actions={
           <>
-            <Button icon={RefreshCw} onClick={report.reload}>
+            <Button icon={RefreshCw} onClick={() => { report.reload(); history.reload(); performance.reload(); }}>
               Refresh
             </Button>
             <Button
               variant="primary"
               icon={Download}
               onClick={exportCsv}
-              disabled={!data}
+              disabled={!data || tab === "OLAP Analytics"}
             >
               Export CSV
             </Button>
           </>
         }
       />
-      <Panel query={report}>
+      <Tabs tabs={["Company Reports", "OLAP Analytics"]} value={tab} onChange={setTab} />
+      {tab === "OLAP Analytics" ? <ReportsOlap history={history} from={from} to={to} months={months} setMonths={setMonths} /> : <Panel query={report}>
         {(r) => {
           const hasSourceData =
             Number(r.products_count || 0) > 0 ||
@@ -588,7 +598,7 @@ export default function Reports() {
             </>
           );
         }}
-      </Panel>
+      </Panel>}
     </>
   );
 }
