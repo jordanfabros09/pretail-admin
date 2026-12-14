@@ -657,6 +657,7 @@ async function loadCompanyOrg(resource, params = {}) {
     if (resource === "reports" || resource === "summary") {
       return {
         ...aggregateReports(values.map(({ value }) => value)),
+        source_details: values.map(({value, source}) => ({source: source.key, inventory: value.inventory, purchases: value.purchases})),
         warnings,
       };
     }
