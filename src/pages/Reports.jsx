@@ -75,9 +75,9 @@ export default function Reports() {
     peek: () => companyOrgApi.peek("reports"),
   });
   const history = useQuery(
-    () => companyOrgApi("dashboard-transactions", { from, to }),
+    () => companyOrgApi("dashboard-transactions", { from, to, refresh: true }),
     [from, to],
-    { peek: () => companyOrgApi.peek("dashboard-transactions", { from, to }) },
+    { peek: () => companyOrgApi.peek("dashboard-transactions", { from, to, refresh: true }) },
   );
   const reloadHistory = history.reload;
   useEffect(() => {
