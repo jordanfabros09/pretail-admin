@@ -12,7 +12,7 @@ import {
   CalendarRange,
 } from "lucide-react";
 import Tabs from "../components/ui/Tabs";
-import ReportsOlap from "../components/ReportsOlap";
+import ReportsOlap, { normalizeSales } from "../components/ReportsOlap";
 import PageHeader from "../components/ui/PageHeader";
 import Card, { CardHeader } from "../components/ui/Card";
 import Button from "../components/ui/Button";
@@ -79,27 +79,17 @@ export default function Reports() {
     [from, to],
     { peek: () => companyOrgApi.peek("dashboard-transactions", { from, to }) },
   );
-  const performance = useQuery(
-    () => companyOrgApi("organization-performance", { from, to }),
-    [from, to],
-    {
-      peek: () => companyOrgApi.peek("organization-performance", { from, to }),
-    },
-  );
   const reloadHistory = history.reload;
   useEffect(() => {
-    if (tab !== "OLAP Analytics") return;
     const timer = setInterval(reloadHistory, 60000);
     return () => clearInterval(timer);
-  }, [tab, reloadHistory]);
+  }, [reloadHistory]);
   const data = report.data;
-  const historyRows = Array.isArray(history.data?.data)
-    ? history.data.data
-    : [];
-  const monthlyRows = useMemo(
-    () => buildMonthlySalesRows(historyRows, months),
-    [historyRows, months],
-  );
+  const salesRecords = useMemo(() => normalizeSales(history.data?.data), [history.data]);
+  const ready = !history.loading && !history.error && !!history.data;
+  const salesTotal = ready && salesRecords.every(r => Number.isFinite(r.amount)) ? salesRecords.reduce((sum,r)=>sum+r.amount,0) : null;
+  const salesCount = ready ? salesRecords.length : null;
+  const monthlyRows = useMemo(() => buildMonthlySalesRows(salesRecords.map(r=>({status:"completed",transaction_date:r.month+"-01",total_amount:r.amount})), months), [salesRecords, months]);
   const monthlyAverage = monthlyRows.length
     ? monthlyRows.reduce((sum, row) => sum + Number(row.net_sales || 0), 0) /
       monthlyRows.length
@@ -109,18 +99,27 @@ export default function Reports() {
       Number(row.net_sales || 0) > Number(best?.net_sales || 0) ? row : best,
     null,
   );
-  const orgRows = performance.data || [];
+  const orgRows = useMemo(() => {
+    const groups = new Map();
+    for (const r of salesRecords) {
+      const row = groups.get(r.org) || {organization_id:r.org,organization_name:r.org,net_sales:0,txn_count:0};
+      row.net_sales += r.amount;
+      row.txn_count++;
+      groups.set(r.org,row);
+    }
+    return [...groups.values()];
+  }, [salesRecords]);
   const maxOrgSales = Math.max(
     1,
-    ...orgRows.map((row) => Number(row.net_sales || 0)),
+    ...orgRows.map((row) => Number.isFinite(row.net_sales) ? row.net_sales : 0),
   );
   const exportCsv = () => {
     if (!data) return;
     const rows = [
-      { metric: "Sales revenue", value: data.sales.amount },
-      { metric: "Gross profit", value: data.sales.profit },
-      { metric: "Sales transactions", value: data.sales.transactions },
-      { metric: "Units sold", value: data.sales.units },
+      { metric: "Selected period sales revenue", value: salesTotal ?? "Unavailable" },
+      { metric: "All-time gross profit", value: data.sales.profit },
+      { metric: "Selected period sales transactions", value: salesCount ?? "Unavailable" },
+      { metric: "All-time units sold", value: data.sales.units },
       { metric: "Inventory units", value: data.inventory.units },
       {
         metric: "Inventory value",
@@ -195,20 +194,21 @@ export default function Reports() {
         description="Operational totals from connected organization databases. Metrics not stored by a source organization are identified as unavailable rather than reported as zero."
         actions={
           <>
-            <Button icon={RefreshCw} onClick={() => { report.reload(); history.reload(); performance.reload(); }}>
+            <Button icon={RefreshCw} onClick={() => { report.reload(); history.reload(); }}>
               Refresh
             </Button>
             <Button
               variant="primary"
               icon={Download}
               onClick={exportCsv}
-              disabled={!data || tab === "OLAP Analytics"}
+              disabled={!data || !ready || tab === "OLAP Analytics"}
             >
               Export CSV
             </Button>
           </>
         }
       />
+      {!!history.data?.warnings?.length && <p role="alert" className="text-warning">Partial sales coverage: {history.data.warnings.join(" · ")}</p>}
       <Tabs tabs={["Company Reports", "OLAP Analytics"]} value={tab} onChange={setTab} />
       {tab === "OLAP Analytics" ? <ReportsOlap history={history} from={from} to={to} months={months} setMonths={setMonths} /> : <Panel query={report}>
         {(r) => {
@@ -231,8 +231,8 @@ export default function Reports() {
                 <StatCard
                   icon={BadgeDollarSign}
                   tone="green"
-                  label="Sales revenue · all time"
-                  value={moneyCompact(r.sales.amount)}
+                  label="Sales revenue · selected period"
+                  value={salesTotal == null ? "Unavailable" : moneyCompact(salesTotal)}
                 />
                 <StatCard
                   icon={TrendingUp}
@@ -263,9 +263,9 @@ export default function Reports() {
                 />
                 <StatCard
                   icon={CreditCard}
-                  label="Transactions"
-                  value={num(r.sales.transactions)}
-                  badge={`${num(r.sales.units)} units sold`}
+                  label="Transactions · selected period"
+                  value={salesCount == null ? "Unavailable" : num(salesCount)}
+                  badge={`${num(r.sales.units)} units sold · all time`}
                 />
                 <StatCard
                   icon={Boxes}
@@ -348,20 +348,20 @@ export default function Reports() {
                     title="Organization comparison"
                     subtitle="Completed sales for the selected trend period"
                   />
-                  {performance.loading ? (
+                  {history.loading ? (
                     <Spinner />
-                  ) : performance.error ? (
+                  ) : history.error ? (
                     <ErrorState
                       message={performance.error}
-                      onRetry={performance.reload}
+                      onRetry={history.reload}
                     />
                   ) : orgRows.length ? (
                     orgRows.map((row, index) => (
                       <ProgressRow
                         key={row.organization_id}
                         label={row.organization_name}
-                        value={moneyCompact(row.net_sales)}
-                        pct={(Number(row.net_sales || 0) / maxOrgSales) * 100}
+                        value={Number.isFinite(row.net_sales) ? moneyCompact(row.net_sales) : "Unavailable"}
+                        pct={Number.isFinite(row.net_sales) ? (row.net_sales / maxOrgSales) * 100 : 0}
                         color={ORG_COLORS[index % ORG_COLORS.length]}
                       />
                     ))
@@ -373,9 +373,7 @@ export default function Reports() {
                     />
                   )}
                   <div className="mt-auto rounded-lg bg-surface px-3 py-2 text-[10px] text-ink-muted">
-                    <CalendarRange size={12} className="mr-1 inline" /> The
-                    chart uses the selected period; the KPI totals above are
-                    all-time operational totals.
+                    <CalendarRange size={12} className="mr-1 inline" /> Sales revenue and transaction count use the selected period, matching OLAP. Profit, units sold, inventory and purchases retain their original scope.
                   </div>
                 </Card>
               </div>
@@ -530,7 +528,7 @@ export default function Reports() {
               </div>
               <Card className="flex flex-col gap-4 p-5">
                 <CardHeader
-                  title="Sales performance"
+                  title="Sales performance · all time"
                   subtitle={
                     r.sales.profit != null
                       ? r.sales.profit_is_estimate
