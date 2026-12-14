@@ -209,6 +209,7 @@ export default function Reports() {
         }
       />
       {!!history.data?.warnings?.length && <p role="alert" className="text-warning">Partial sales coverage: {history.data.warnings.join(" · ")}</p>}
+      <p className="text-ink-muted text-xs">Shared sales period: {from} to {to}. Gross profit, units sold and the all-time sales performance section retain their original scope.</p>
       <Tabs tabs={["Company Reports", "OLAP Analytics"]} value={tab} onChange={setTab} />
       {tab === "OLAP Analytics" ? <ReportsOlap history={history} from={from} to={to} months={months} setMonths={setMonths} /> : <Panel query={report}>
         {(r) => {
@@ -352,7 +353,7 @@ export default function Reports() {
                     <Spinner />
                   ) : history.error ? (
                     <ErrorState
-                      message={performance.error}
+                      message={history.error}
                       onRetry={history.reload}
                     />
                   ) : orgRows.length ? (
