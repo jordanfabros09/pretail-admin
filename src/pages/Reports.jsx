@@ -31,6 +31,9 @@ import { localISO } from "../lib/dates";
 import { ORG_COLORS } from "../lib/theme";
 import { toCsv, downloadCsv } from "../lib/csv";
 
+const sourceNames = {organization_1:"Electronics",organization_2:"Clothing",organization_3:"Furniture"};
+const showQuantity = (v) => v == null ? "Not recorded" : num(v);
+
 function MetricBar({ label, value, max, display, tone = "brand" }) {
   const width =
     max > 0 ? Math.max(0, Math.min(100, (Number(value || 0) / max) * 100)) : 0;
@@ -145,7 +148,7 @@ export default function Reports() {
             : "Units ordered",
         value:
           data.purchases.quantity_basis === "mixed_units"
-            ? "Varies by unit"
+            ? "See breakdown"
             : data.purchases.ordered,
       },
       {
@@ -155,7 +158,7 @@ export default function Reports() {
             : "Units received",
         value:
           data.purchases.quantity_basis === "mixed_units"
-            ? "Varies by unit"
+            ? "See breakdown"
             : data.purchases.received,
       },
     ];
@@ -209,7 +212,7 @@ export default function Reports() {
         }
       />
       {!!history.data?.warnings?.length && <p role="alert" className="text-warning">Partial sales coverage: {history.data.warnings.join(" · ")}</p>}
-      <p className="text-ink-muted text-xs">Shared sales period: {from} to {to}. Gross profit, units sold and the all-time sales performance section retain their original scope.</p>
+      <p className="text-ink-muted text-xs">Shared sales period: {from} to {to}. Gross profit, units sold and cost and profit ratios retain their all-time scope.</p>
       <Tabs tabs={["Company Reports", "OLAP Analytics"]} value={tab} onChange={setTab} />
       {tab === "OLAP Analytics" ? <ReportsOlap history={history} from={from} to={to} months={months} setMonths={setMonths} /> : <Panel query={report}>
         {(r) => {
@@ -397,7 +400,7 @@ export default function Reports() {
                       </p>
                       <p className="mt-1 text-[20px] font-bold tracking-tight text-ink">
                         {r.inventory.value == null
-                          ? "Not comparable"
+                          ? "See breakdown below"
                           : money(r.inventory.value)}
                       </p>
                     </div>
@@ -438,6 +441,7 @@ export default function Reports() {
                       </div>
                     </div>
                   </div>
+                  {r.inventory.value_basis === "mixed" && <div className="space-y-2">{(r.source_details || []).map(({source,inventory}) => <div key={source} className="flex justify-between gap-2 border-t border-line pt-2 text-xs"><span>{sourceNames[source] || source} · {inventory?.value_basis === "selling_price" ? "Selling price" : inventory?.value_basis === "cost_price" ? "Cost price" : "Basis unspecified"}</span><b>{inventory?.value == null ? "Not recorded" : money(inventory.value)}</b></div>)}</div>}
                   <p className="text-[10px] text-ink-faint">
                     Inventory valuation uses the basis provided by each
                     connected source. Some sources do not store product cost
@@ -479,7 +483,7 @@ export default function Reports() {
                         {r.purchases.available === false
                           ? "Partial"
                           : r.purchases.quantity_basis === "mixed_units"
-                            ? "Varies by unit"
+                            ? "See breakdown"
                             : num(r.purchases.ordered)}
                       </p>
                     </div>
@@ -493,7 +497,7 @@ export default function Reports() {
                         {r.purchases.available === false
                           ? "Partial"
                           : r.purchases.quantity_basis === "mixed_units"
-                            ? "Varies by unit"
+                            ? "See breakdown"
                             : num(r.purchases.received)}
                       </p>
                     </div>
@@ -508,6 +512,7 @@ export default function Reports() {
                         tone="success"
                       />
                     )}
+                  {(r.purchases.quantity_basis === "mixed_units" || r.purchases.available === false) && <div className="space-y-2">{(r.source_details || []).map(({source,purchases}) => <div key={source} className="border-t border-line pt-2 text-xs"><b>{sourceNames[source] || source}</b><div className="text-ink-muted">{purchases?.available === false ? "Purchase quantities not recorded" : purchases?.quantity_basis === "mixed_units" ? "Mixed units — see purchase order lines" : "Ordered: "+showQuantity(purchases?.ordered)+" · Received: "+showQuantity(purchases?.received)}</div></div>)}</div>}
                   {r.purchases.quantity_basis === "mixed_units" && (
                     <p className="text-[10px] text-ink-muted">
                       {r.purchases.quantity_note ||
@@ -529,7 +534,7 @@ export default function Reports() {
               </div>
               <Card className="flex flex-col gap-4 p-5">
                 <CardHeader
-                  title="Sales performance · all time"
+                  title="Sales performance"
                   subtitle={
                     r.sales.profit != null
                       ? r.sales.profit_is_estimate
@@ -542,9 +547,9 @@ export default function Reports() {
                 />
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {[
-                    ["Sales revenue", money(r.sales.amount)],
+                    ["Sales revenue · selected period", salesTotal == null ? "Unavailable" : money(salesTotal)],
                     [
-                      "Cost amount",
+                      "Cost amount · all time",
                       r.sales.profit != null
                         ? money(r.sales.cost)
                         : r.sales.partial
@@ -552,14 +557,14 @@ export default function Reports() {
                           : "Not recorded",
                     ],
                     [
-                      "Gross profit",
+                      "Gross profit · all time",
                       r.sales.profit != null
                         ? money(r.sales.profit)
                         : r.sales.partial
                           ? money(r.sales.partial.profit)
                           : "Not recorded",
                     ],
-                    ["Quantity sold", num(r.sales.units)],
+                    ["Quantity sold · all time", num(r.sales.units)],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-xl bg-surface p-3">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
@@ -574,7 +579,7 @@ export default function Reports() {
                 {r.sales.profit != null && (
                   <div className="grid gap-4 md:grid-cols-2">
                     <MetricBar
-                      label="Recorded cost compared with revenue"
+                      label="Recorded cost compared with all-time revenue"
                       value={r.sales.cost}
                       max={Math.max(
                         Number(r.sales.amount || 0),
@@ -585,7 +590,7 @@ export default function Reports() {
                       tone="warning"
                     />
                     <MetricBar
-                      label="Gross profit compared with revenue"
+                      label="Gross profit compared with all-time revenue"
                       value={Math.max(0, Number(r.sales.profit || 0))}
                       max={Math.max(Number(r.sales.amount || 0), 1)}
                       display={`${Number(r.sales.amount || 0) > 0 ? Math.max(0, (Number(r.sales.profit || 0) / Number(r.sales.amount)) * 100).toFixed(1) : "0.0"}%`}
