@@ -782,7 +782,7 @@ async function loadCompanyOrg(resource, params = {}) {
   ) {
     const filters = { from: params.from, to: params.to };
     const settled = await Promise.allSettled(
-      sources.map((source) => source.api(resource, filters)),
+      sources.map((source) => params.refresh ? source.api.fresh(resource, filters) : source.api(resource, filters)),
     );
     const rows = [];
     const warnings = [];
@@ -871,6 +871,7 @@ export function companyOrgApi(resource, params = {}) {
           : resource === "dashboard"
             ? 60 * 1000
             : undefined,
+      force: Boolean(params.refresh),
       persist:
         resource === "organizations" ||
         resource === "overview" ||

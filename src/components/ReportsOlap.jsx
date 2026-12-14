@@ -30,17 +30,20 @@ export function aggregateSales(records, level, measure) {
   }
   return cells;
 }
+export function normalizeSales(rows) {
+  return (rows || []).filter(r=>isCompletedTransaction(r.status)).map(r=>({
+    org:r.organization_name || names[r.source] || r.organization_id || "Unknown organization",
+    month:salesMonth(r.transaction_date),
+    amount:Number(r.total_amount ?? r.total ?? NaN)
+  })).filter(r=>/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month));
+}
 export default function ReportsOlap({history,from,to,months,setMonths}) {
   const [level,setLevel]=useState("Year");
   const [org,setOrg]=useState("all");
   const [year,setYear]=useState("all");
   const [measure,setMeasure]=useState("revenue");
   const [pivot,setPivot]=useState(false);
-  const records=useMemo(()=>(history.data?.data || []).filter(r=>isCompletedTransaction(r.status)).map(r=>({
-    org:names[r.source] || r.organization_name || r.organization_id || "Unknown organization",
-    month:salesMonth(r.transaction_date),
-    amount:Number(r.total_amount ?? r.total ?? NaN)
-  })).filter(r=>/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month)),[history.data]);
+  const records=useMemo(()=>normalizeSales(history.data?.data),[history.data]);
   const organizations=[...new Set(records.map(r=>r.org))].sort();
   const years=[...new Set(records.map(r=>r.month.slice(0,4)))].sort();
   const selected=records.filter(r=>(org==="all"||r.org===org)&&(year==="all"||r.month.startsWith(year+"-")));
